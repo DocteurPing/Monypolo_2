@@ -8,34 +8,82 @@ Monypolo_2 is a multiplayer board game implemented in Rust. The game features a 
 - Game state management
 - Customizable game assets
 
-## How to run 
+## How to run
+### Download the game
+Get the archive for your system from the
+[latest release](https://github.com/DocteurPing/Monypolo_2/releases/latest) and
+unpack it:
+
+| System                             | Archive                      |
+|------------------------------------|------------------------------|
+| Windows                            | `windows-x86_64.zip`         |
+| macOS with Apple silicon (M1, ...) | `macos-apple-silicon.tar.gz` |
+| macOS with an Intel processor      | `macos-intel.tar.gz`         |
+| Linux                              | `linux-x86_64.tar.gz`        |
+
+It contains two programs: `client` is the game, and `server` is what the players
+connect to. Only one of you has to run the server.
+
+The programs are not signed, so macOS and Windows warn you about them the first
+time. If you trust this repository, you can start them anyway:
+- **Windows**: click "More info" in the blue window, then "Run anyway".
+- **macOS**: close the warning, open System Settings > Privacy & Security, and
+  click "Open Anyway" further down. This is needed once for each program. Or
+  allow both at once by running this in the unpacked folder:
+  ```bash
+  xattr -d com.apple.quarantine client server
+  ```
+
+On Linux, the game needs ALSA, udev and a graphics driver that supports Vulkan.
+Most desktop systems have them already.
+
+### Play over a network
+Both programs use `127.0.0.1:8080`, which only works on a single computer. Set
+`MONYPOLO_ADDRESS` to use another address. Run these commands in the unpacked
+folder.
+
+Whoever runs the server has to accept connections from other computers:
 ```bash
-git clone https://github.com/yourusername/Monypolo_2.git
+# macOS and Linux
+MONYPOLO_ADDRESS=0.0.0.0:8080 ./server
+```
+```powershell
+# Windows (PowerShell)
+$env:MONYPOLO_ADDRESS = "0.0.0.0:8080"; .\server.exe
+```
+
+Everyone then starts the game with the address of that computer, for example
+`192.168.1.20`:
+```bash
+# macOS and Linux
+MONYPOLO_ADDRESS=192.168.1.20:8080 ./client
+```
+```powershell
+# Windows (PowerShell)
+$env:MONYPOLO_ADDRESS = "192.168.1.20:8080"; .\client.exe
+```
+
+The firewall of the server's computer has to allow port 8080. To play over the
+internet, its router has to forward that port too. Use the same release
+everywhere: different versions may not understand each other.
+
+### Build it yourself
+With [Rust](https://rustup.rs) installed:
+```bash
+git clone https://github.com/DocteurPing/Monypolo_2.git
 cd Monypolo_2
-cd client
-cargo build
-cd ../server
-cargo build
+cargo run -p server
 ```
-To run the server 
+Then start the game in a second terminal:
 ```bash
-cd server
-cargo run
+cargo run -p client
 ```
-To run the client
-```bash
-cd client
-cargo run
-```
+Or start a server and two clients at once with `./scripts/run-dev.sh`. On Linux,
+Bevy needs [a few packages](https://github.com/bevyengine/bevy/blob/main/docs/linux_dependencies.md)
+first.
 
-Or start a server and two clients at once with `./scripts/run-dev.sh`.
-
-Both the server and the client use `127.0.0.1:8080`. Set `MONYPOLO_ADDRESS` to
-use another address, for example to play over a network:
-```bash
-MONYPOLO_ADDRESS=0.0.0.0:8080 cargo run -p server
-MONYPOLO_ADDRESS=192.168.1.20:8080 cargo run -p client
-```
+These are development builds, in which Escape opens an inspector that shows
+everything in the game. Add `--release` for the version that players get.
 
 ## How to play
 Enter a name. Then there are two ways to play:

@@ -553,6 +553,7 @@ pub(super) fn finished_game(world: &World) -> [Player; 2] {
 /// Plays until the second player is bankrupt, and leaves nothing to read. It has
 /// to be the first player's turn.
 pub(super) fn finish_game(world: &World, [rich, poor]: &mut [Player; 2]) {
+    #[cfg(debug_assertions)] // Only makes it faster. Release builds don't have it.
     world.send(rich, ClientMessage::DebugTakeAllProperties);
     for _ in 0..10_000 {
         world.state.make_broke(poor.client.id, world.now);

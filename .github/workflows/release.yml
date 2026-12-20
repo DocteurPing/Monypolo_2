@@ -1,0 +1,107 @@
+name: Release
+
+# Pushing a version tag like v0.1.0 builds the game and publishes it as a
+# release. When it is started by hand, it only builds: the archives are then at
+# the bottom of the run's page.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # Show every platform that has a problem, not only the first one.
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - platform: macos-apple-silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+          - platform: macos-intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+          # Programs don't start on a Linux that is older than the one they were
+          # built on, so this is not the latest version.
+          - platform: linux-x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCHIVE: monypolo-${{ github.event_name == 'push' && github.ref_name || 'test' }}-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Bevy Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: cargo build
+        run: cargo build --workspace --release --locked --target ${{ matrix.target }}
+        env:
+          # Otherwise players need to install the Visual C++ Redistributable.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+
+      - name: Pack the programs
+        shell: bash
+        run: |
+          exe=""
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+
+          mkdir -p "dist/$ARCHIVE"
+          cp "target/$TARGET/release/client$exe" "target/$TARGET/release/server$exe" \
+            README.md client/assets/fonts/FiraMono-LICENSE "dist/$ARCHIVE"
+
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "$ARCHIVE.zip" "$ARCHIVE"
+          else
+            tar -czf "$ARCHIVE.tar.gz" "$ARCHIVE"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0 # It is an archive already.
+
+  release:
+    name: Publish the release
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # To create the release.
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

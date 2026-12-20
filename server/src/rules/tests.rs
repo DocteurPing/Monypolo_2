@@ -52,15 +52,15 @@ fn rolling_moves_the_player_and_passes_the_turn() {
     assert_eq!(
         events,
         [
-            Event::DiceRolled {
+            GameEvent::DiceRolled {
                 player: a,
                 dice: (1, 2)
             },
-            Event::Moved {
+            GameEvent::Moved {
                 player: a,
                 position: 3
             },
-            Event::TurnStarted { player: b },
+            GameEvent::TurnStarted { player: b },
         ]
     );
 }
@@ -68,17 +68,17 @@ fn rolling_moves_the_player_and_passes_the_turn() {
 #[test]
 fn only_the_current_player_can_act() {
     let (mut game, [a, b]) = game(&[(3, street(100, 10))]);
-    assert_eq!(game.roll(b, (1, 2)), Err(RuleError::NotYourTurn));
+    assert_eq!(game.roll(b, (1, 2)), Err(Rejection::NotYourTurn));
     game.roll(a, (1, 2)).unwrap();
-    assert_eq!(game.buy(b), Err(RuleError::NotYourTurn));
-    assert_eq!(game.decline(b), Err(RuleError::NotYourTurn));
+    assert_eq!(game.buy(b), Err(Rejection::NotYourTurn));
+    assert_eq!(game.decline(b), Err(Rejection::NotYourTurn));
 }
 
 #[test]
 fn buying_is_only_possible_after_an_offer() {
     let (mut game, [a, _b]) = game(&[(0, street(100, 10))]);
-    assert_eq!(game.buy(a), Err(RuleError::NotNow));
-    assert_eq!(game.decline(a), Err(RuleError::NotNow));
+    assert_eq!(game.buy(a), Err(Rejection::NotNow));
+    assert_eq!(game.decline(a), Err(Rejection::NotNow));
     assert_eq!(game.players[0].money, 1500);
 }
 
@@ -88,12 +88,12 @@ fn a_player_cannot_reroll_instead_of_answering_an_offer() {
     let events = game.roll(a, (1, 2)).unwrap();
     assert_eq!(
         events.last(),
-        Some(&Event::BuyOffered {
+        Some(&GameEvent::BuyOffered {
             player: a,
             position: 3
         })
     );
-    assert_eq!(game.roll(a, (1, 2)), Err(RuleError::NotNow));
+    assert_eq!(game.roll(a, (1, 2)), Err(Rejection::NotNow));
     assert_eq!(game.players[0].position, 3);
 }
 
@@ -104,11 +104,11 @@ fn buying_charges_the_price_and_passes_the_turn() {
     assert_eq!(
         game.buy(a).unwrap(),
         [
-            Event::PropertyBought {
+            GameEvent::PropertyBought {
                 player: a,
                 position: 3
             },
-            Event::TurnStarted { player: b },
+            GameEvent::TurnStarted { player: b },
         ]
     );
     assert_eq!(game.players[0].money, 1400);
@@ -122,8 +122,11 @@ fn declining_leaves_the_tile_unowned() {
     assert_eq!(
         game.decline(a).unwrap(),
         [
-            Event::BuyDeclined { player: a },
-            Event::TurnStarted { player: b },
+            GameEvent::BuyDeclined {
+                player: a,
+                position: 3
+            },
+            GameEvent::TurnStarted { player: b },
         ]
     );
     assert_eq!(game.players[0].money, 1500);
@@ -135,7 +138,7 @@ fn unaffordable_tiles_are_not_offered() {
     let (mut game, [a, b]) = game(&[(3, street(100, 10))]);
     game.players[0].money = 99;
     let events = game.roll(a, (1, 2)).unwrap();
-    assert_eq!(events.last(), Some(&Event::TurnStarted { player: b }));
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
 }
 
 #[test]
@@ -143,7 +146,7 @@ fn landing_on_your_own_tile_does_nothing() {
     let (mut game, [a, b]) = game(&[(3, street(100, 10))]);
     own(&mut game, a, &[3]);
     let events = game.roll(a, (1, 2)).unwrap();
-    assert_eq!(events.last(), Some(&Event::TurnStarted { player: b }));
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
     assert_eq!(game.players[0].money, 1500);
 }
 
@@ -152,7 +155,7 @@ fn rent_goes_from_the_player_to_the_owner() {
     let (mut game, [a, b]) = game(&[(3, street(100, 10))]);
     own(&mut game, b, &[3]);
     let events = game.roll(a, (1, 2)).unwrap();
-    assert!(events.contains(&Event::RentPaid {
+    assert!(events.contains(&GameEvent::RentPaid {
         player: a,
         owner: b,
         amount: 10
@@ -203,9 +206,9 @@ fn leaving_go_does_not_pay() {
 fn a_double_gives_another_turn() {
     let (mut game, [a, b]) = game(&[]);
     let events = game.roll(a, (2, 2)).unwrap();
-    assert_eq!(events.last(), Some(&Event::TurnStarted { player: a }));
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: a }));
     let events = game.roll(a, (1, 2)).unwrap();
-    assert_eq!(events.last(), Some(&Event::TurnStarted { player: b }));
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
 }
 
 #[test]
@@ -213,7 +216,7 @@ fn a_double_still_gives_another_turn_after_an_offer() {
     let (mut game, [a, _b]) = game(&[(4, street(100, 10))]);
     game.roll(a, (2, 2)).unwrap();
     let events = game.buy(a).unwrap();
-    assert_eq!(events.last(), Some(&Event::TurnStarted { player: a }));
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: a }));
 }
 
 #[test]
@@ -224,12 +227,12 @@ fn three_doubles_in_a_row_lead_to_jail() {
     assert_eq!(
         game.roll(a, (1, 1)).unwrap(),
         [
-            Event::DiceRolled {
+            GameEvent::DiceRolled {
                 player: a,
                 dice: (1, 1)
             },
-            Event::SentToJail { player: a },
-            Event::TurnStarted { player: b },
+            GameEvent::SentToJail { player: a },
+            GameEvent::TurnStarted { player: b },
         ]
     );
     assert_eq!(game.players[0].position, 10);
@@ -255,8 +258,8 @@ fn go_to_jail_ends_the_turn_even_on_a_double() {
     ]);
     game.players[0].position = 26;
     let events = game.roll(a, (2, 2)).unwrap();
-    assert!(events.contains(&Event::SentToJail { player: a }));
-    assert_eq!(events.last(), Some(&Event::TurnStarted { player: b }));
+    assert!(events.contains(&GameEvent::SentToJail { player: a }));
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
     assert_eq!(game.players[0].position, 10);
     assert_eq!(game.players[0].money, 1500, "jail is not a trip past GO");
 }
@@ -269,9 +272,9 @@ fn jail_lasts_three_failed_rolls_and_the_release_is_announced() {
     for failed_rolls in 1..=3 {
         let events = game.roll(a, (1, 2)).unwrap();
         let dice = (1, 2);
-        assert_eq!(events[0], Event::DiceRolled { player: a, dice });
+        assert_eq!(events[0], GameEvent::DiceRolled { player: a, dice });
         assert_eq!(
-            events.contains(&Event::FreedFromJail { player: a }),
+            events.contains(&GameEvent::FreedFromJail { player: a }),
             failed_rolls == 3
         );
         assert_eq!(game.players[0].position, 10);
@@ -287,9 +290,9 @@ fn a_double_leaves_jail_without_an_extra_turn() {
     game.players[0].position = 10;
     game.players[0].jail_turns = 3;
     let events = game.roll(a, (2, 2)).unwrap();
-    assert!(events.contains(&Event::FreedFromJail { player: a }));
+    assert!(events.contains(&GameEvent::FreedFromJail { player: a }));
     assert_eq!(game.players[0].position, 14);
-    assert_eq!(events.last(), Some(&Event::TurnStarted { player: b }));
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
 }
 
 #[test]
@@ -301,16 +304,16 @@ fn bankruptcy_by_rent_hands_everything_to_the_owner() {
     assert_eq!(
         game.roll(a, (1, 2)).unwrap()[2..],
         [
-            Event::RentPaid {
+            GameEvent::RentPaid {
                 player: a,
                 owner: b,
                 amount: 30
             },
-            Event::WentBankrupt {
+            GameEvent::WentBankrupt {
                 player: a,
                 creditor: Some(b)
             },
-            Event::TurnStarted { player: b },
+            GameEvent::TurnStarted { player: b },
         ]
     );
     assert_eq!((game.players[0].money, game.players[1].money), (0, 1530));
@@ -323,11 +326,11 @@ fn bankruptcy_by_tax_returns_everything_to_the_bank() {
     own(&mut game, a, &[20]);
     game.players[0].money = 199;
     let events = game.roll(a, (1, 2)).unwrap();
-    assert!(events.contains(&Event::WentBankrupt {
+    assert!(events.contains(&GameEvent::WentBankrupt {
         player: a,
         creditor: None
     }));
-    assert_eq!(events.last(), Some(&Event::TurnStarted { player: b }));
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
     assert_eq!(game.board[20].owner(), None);
 }
 
@@ -345,10 +348,10 @@ fn a_bankrupt_player_gets_no_extra_turn_and_is_skipped() {
     let (mut game, [a, b, c]) = game(&[(4, Tile::Tax { price: 200 })]);
     game.players[0].money = 0;
     let events = game.roll(a, (2, 2)).unwrap();
-    assert_eq!(events.last(), Some(&Event::TurnStarted { player: b }));
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
     game.roll(b, (1, 2)).unwrap();
     let events = game.roll(c, (1, 2)).unwrap();
-    assert_eq!(events.last(), Some(&Event::TurnStarted { player: b }));
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
 }
 
 #[test]
@@ -356,11 +359,32 @@ fn the_last_player_standing_wins_and_the_game_stops() {
     let (mut game, [a, b]) = game(&[(3, Tile::Tax { price: 200 })]);
     game.players[0].money = 0;
     let events = game.roll(a, (1, 2)).unwrap();
-    assert_eq!(events.last(), Some(&Event::GameOver { winner: b }));
+    assert_eq!(events.last(), Some(&GameEvent::GameOver { winner: b }));
     assert!(game.is_over());
-    assert_eq!(game.roll(a, (1, 2)), Err(RuleError::GameOver));
-    assert_eq!(game.roll(b, (1, 2)), Err(RuleError::GameOver));
+    assert_eq!(game.roll(a, (1, 2)), Err(Rejection::GameOver));
+    assert_eq!(game.roll(b, (1, 2)), Err(Rejection::GameOver));
     assert_eq!(game.leave(a), []);
+}
+
+#[test]
+fn timing_out_rolls_or_declines_for_the_player() {
+    let (mut game, [a, b]) = game(&[(3, street(100, 10))]);
+    let events = game.time_out((1, 2)).unwrap();
+    assert_eq!(events[0], GameEvent::TurnTimedOut { player: a });
+    assert_eq!(
+        events.last(),
+        Some(&GameEvent::BuyOffered {
+            player: a,
+            position: 3
+        })
+    );
+    let events = game.time_out((1, 2)).unwrap();
+    assert_eq!(events[0], GameEvent::TurnTimedOut { player: a });
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
+    assert_eq!(game.board[3].owner(), None);
+
+    game.leave(a);
+    assert_eq!(game.time_out((1, 2)), Err(Rejection::GameOver));
 }
 
 #[test]
@@ -369,8 +393,8 @@ fn leaving_on_your_turn_passes_it_to_the_next_seat() {
     assert_eq!(
         game.leave(a),
         [
-            Event::PlayerLeft { player: a },
-            Event::TurnStarted { player: b },
+            GameEvent::PlayerLeft { player: a },
+            GameEvent::TurnStarted { player: b },
         ]
     );
 }
@@ -380,7 +404,7 @@ fn leaving_with_an_offer_or_a_double_pending_passes_the_turn() {
     let (mut game, [a, b, _c]) = game(&[(4, street(100, 10))]);
     game.roll(a, (2, 2)).unwrap();
     let events = game.leave(a);
-    assert_eq!(events.last(), Some(&Event::TurnStarted { player: b }));
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
     assert!(game.roll(b, (1, 2)).is_ok());
 }
 
@@ -389,19 +413,19 @@ fn leaving_on_someone_elses_turn_does_not_move_the_turn() {
     let (mut game, [a, b, c]) = game(&[(6, street(100, 10))]);
     own(&mut game, a, &[6]);
     game.roll(a, (1, 2)).unwrap();
-    assert_eq!(game.leave(a), [Event::PlayerLeft { player: a }]);
+    assert_eq!(game.leave(a), [GameEvent::PlayerLeft { player: a }]);
     assert_eq!(game.current_player(), b);
     // Their street is for sale again instead of charging rent.
     let events = game.roll(b, (2, 4)).unwrap();
     assert_eq!(
         events.last(),
-        Some(&Event::BuyOffered {
+        Some(&GameEvent::BuyOffered {
             player: b,
             position: 6
         })
     );
     let events = game.decline(b).unwrap();
-    assert_eq!(events.last(), Some(&Event::TurnStarted { player: c }));
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: c }));
 }
 
 #[test]
@@ -412,10 +436,10 @@ fn when_one_player_is_left_they_win_whoever_had_the_turn() {
         assert_eq!(
             game.leave(ids[leaver]),
             [
-                Event::PlayerLeft {
+                GameEvent::PlayerLeft {
                     player: ids[leaver]
                 },
-                Event::GameOver { winner },
+                GameEvent::GameOver { winner },
             ]
         );
     }
@@ -428,21 +452,21 @@ struct Spectator {
 }
 
 impl Spectator {
-    fn follow(&mut self, events: &[Event]) {
+    fn follow(&mut self, events: &[GameEvent]) {
         for event in events {
             match *event {
-                Event::Moved { player, position } => {
+                GameEvent::Moved { player, position } => {
                     self.positions.insert(player, position);
                 }
-                Event::SentToJail { player } => {
+                GameEvent::SentToJail { player } => {
                     let jail = MAP1.iter().position(|t| matches!(t, Tile::Jail));
                     self.positions.insert(player, jail.unwrap());
                 }
-                Event::GoMoneyReceived { player, amount } => self.earn(player, amount),
-                Event::PropertyBought { player, position } => {
+                GameEvent::GoMoneyReceived { player, amount } => self.earn(player, amount),
+                GameEvent::PropertyBought { player, position } => {
                     self.spend(player, MAP1[position].price().unwrap());
                 }
-                Event::RentPaid {
+                GameEvent::RentPaid {
                     player,
                     owner,
                     amount,
@@ -450,8 +474,8 @@ impl Spectator {
                     self.spend(player, amount);
                     self.earn(owner, amount);
                 }
-                Event::TaxPaid { player, amount } => self.spend(player, amount),
-                Event::WentBankrupt { player, .. } | Event::PlayerLeft { player } => {
+                GameEvent::TaxPaid { player, amount } => self.spend(player, amount),
+                GameEvent::WentBankrupt { player, .. } | GameEvent::PlayerLeft { player } => {
                     self.money.insert(player, 0);
                 }
                 _ => {}
@@ -486,7 +510,7 @@ fn random_games_never_break_and_can_be_followed_from_their_events() {
         for _ in 0..3000 {
             let player = game.current_player();
             let events = match game.phase {
-                Phase::Over => break,
+                Phase::Over { .. } => break,
                 _ if rng.random_ratio(1, 1000) => game.leave(ids[rng.random_range(0..ids.len())]),
                 Phase::AwaitingRoll => {
                     let dice = (rng.random_range(1..=6), rng.random_range(1..=6));

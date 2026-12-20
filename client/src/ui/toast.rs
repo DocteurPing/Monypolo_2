@@ -40,7 +40,7 @@ pub(crate) fn spawn_toast(
     message: String,
     kind: ToastKind,
     duration: f32,
-    mut toast_count: ResMut<ToastCount>,
+    toast_count: &mut ToastCount,
 ) {
     let order = toast_count.0 as u64;
     toast_count.0 += 1;

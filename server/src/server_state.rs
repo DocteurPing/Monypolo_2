@@ -1,193 +1,246 @@
-use crate::rules::{Event, Game};
-use crate::wire;
-use shared::action::{Action, PlayerIdentifyData};
-use shared::list_const::NUMBER_PLAYERS_PER_GAME;
-use shared::maps::map1::MAP1;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use tokio::sync::{mpsc, Notify};
+use crate::client::{Client, Outbox};
+use crate::session::{roll_dice, Session, TimeLimits};
+use shared::protocol::{ClientMessage, Rejection, ServerMessage, PLAYERS_PER_GAME};
+use std::collections::HashMap;
+use std::mem;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 use uuid::Uuid;
 
-/// Messages a client can be behind by before it is disconnected.
-const OUTBOX_CAPACITY: usize = 256;
-
-/// A connected player, and the way to reach them.
-#[derive(Debug, Clone)]
-pub(crate) struct Client {
-    pub(crate) id: Uuid,
-    name: String,
-    outbox: mpsc::Sender<String>,
-    fell_behind: Arc<Notify>,
-}
-
-impl Client {
-    /// Returns the client and the messages to write to its socket.
-    pub(crate) fn new(name: String) -> (Self, mpsc::Receiver<String>) {
-        let (outbox, messages) = mpsc::channel(OUTBOX_CAPACITY);
-        let client = Self {
-            id: Uuid::new_v4(),
-            name,
-            outbox,
-            fell_behind: Arc::new(Notify::new()),
-        };
-        (client, messages)
-    }
-
-    /// Queues a message without ever waiting, so that a client that stopped
-    /// reading can't hold up the others. Such a client is flagged instead, see
-    /// [`Client::fell_behind`].
-    pub(crate) fn send(&self, message: String) {
-        if let Err(mpsc::error::TrySendError::Full(_)) = self.outbox.try_send(message) {
-            self.fell_behind.notify_one();
-        }
-    }
-
-    /// Resolves once a message had to be dropped because the client reads too
-    /// slowly. It has missed events by then, so it must be disconnected.
-    pub(crate) async fn fell_behind(&self) {
-        self.fell_behind.notified().await;
-    }
-}
-
-/// A running game and the clients still connected to it.
-#[derive(Debug)]
-struct Session {
-    id: Uuid,
-    game: Game,
-    clients: Vec<Client>,
-}
-
-impl Session {
-    fn start(clients: Vec<Client>) -> Self {
-        let ids: Vec<Uuid> = clients.iter().map(|client| client.id).collect();
-        let first = rand::random_range(0..ids.len());
-        let session = Self {
-            id: Uuid::new_v4(),
-            game: Game::new(&ids, MAP1.clone(), first),
-            clients,
-        };
-        log::debug!("Started a new game with ID: {}", session.id);
-
-        let players: Vec<PlayerIdentifyData> = session
-            .clients
-            .iter()
-            .map(|client| PlayerIdentifyData {
-                id: client.id,
-                name: client.name.clone(),
-            })
-            .collect();
-        session.broadcast(&wire::game_start(&players));
-        session.broadcast(&wire::turn_started(session.game.current_player()));
-        session
-    }
-
-    fn broadcast(&self, message: &str) {
-        for client in &self.clients {
-            client.send(message.to_owned());
-        }
-    }
-
-    fn publish(&self, events: &[Event]) {
-        for event in events {
-            log::debug!("Game {}: {event:?}", self.id);
-            self.broadcast(&wire::event(event));
-        }
-    }
-}
-
-/// Every connected player is in `waiting`, in one session, or in neither once
-/// their game is over.
-#[derive(Debug, Default)]
-struct Lobby {
-    waiting: Vec<Client>,
-    sessions: Vec<Session>,
-}
-
-impl Lobby {
-    fn session_of(&self, player: Uuid) -> Option<usize> {
-        self.sessions
-            .iter()
-            .position(|session| session.clients.iter().any(|client| client.id == player))
-    }
-
-    /// Sends out what happened in a game, and drops the game if that ended it.
-    fn publish(&mut self, index: usize, events: &[Event]) {
-        self.sessions[index].publish(events);
-        if self.sessions[index].game.is_over() {
-            let session = self.sessions.swap_remove(index);
-            log::debug!("Game {} is over", session.id);
-        }
-    }
-}
-
-/// All players and games. The lock is never held while waiting on a client:
-/// it is a blocking mutex and nothing here is async.
+/// All players and games.
+///
+/// The lock is never held while waiting on a client: it is a blocking mutex
+/// and nothing here is async. The current time is always passed in, so that
+/// tests don't have to wait.
 #[derive(Debug, Default)]
 pub(crate) struct ServerState {
     lobby: Mutex<Lobby>,
 }
 
 impl ServerState {
-    /// Queues a player, and starts a game as soon as enough are waiting.
-    pub(crate) fn join(&self, client: Client) {
-        let mut lobby = self.lobby();
-        log::debug!("Player {} ({}) joined", client.name, client.id);
-        lobby.waiting.push(client);
-        if lobby.waiting.len() >= NUMBER_PLAYERS_PER_GAME {
-            let clients = lobby.waiting.drain(..NUMBER_PLAYERS_PER_GAME).collect();
-            lobby.sessions.push(Session::start(clients));
+    /// Welcomes a player, back into their game if the token allows it.
+    pub(crate) fn hello(
+        &self,
+        name: &str,
+        token: Option<Uuid>,
+        outbox: Outbox,
+        now: Instant,
+    ) -> Client {
+        self.lobby().hello(name, token, outbox, now)
+    }
+
+    /// Does what a player asks for, or tells them why not.
+    pub(crate) fn handle(&self, client: &Client, message: ClientMessage, now: Instant) {
+        if let Err(reason) = self.lobby().handle(client, message, now) {
+            log::debug!("Rejected a message from player {}: {reason:?}", client.id);
+            client.outbox.send(&ServerMessage::Rejected { reason });
         }
     }
 
-    /// Applies what a player asked for, if the rules allow it right now.
-    pub(crate) fn handle_action(&self, player: Uuid, action: &Action) {
-        let mut lobby = self.lobby();
-        let Some(index) = lobby.session_of(player) else {
-            log::debug!("Player {player} is not in a game, ignoring {action:?}");
-            return;
-        };
-        let game = &mut lobby.sessions[index].game;
-        let result = match action {
-            Action::Roll => {
-                let dice = (rand::random_range(1..=6), rand::random_range(1..=6));
-                game.roll(player, dice)
-            }
-            Action::BuyProperty => game.buy(player),
-            Action::SkipBuyProperty => game.decline(player),
-            #[cfg(debug_assertions)]
-            Action::BuyAll => game.debug_take_all_properties(player),
-            _ => {
-                log::warn!("Player {player} sent {action:?}, which is not a player action");
-                return;
-            }
-        };
-        match result {
-            Ok(events) => lobby.publish(index, &events),
-            Err(error) => log::debug!("Refused {action:?} from player {player}: {error:?}"),
-        }
+    /// Must run whenever a connection ends, whatever the reason.
+    pub(crate) fn connection_lost(&self, outbox: &Outbox, now: Instant) {
+        self.lobby().connection_lost(outbox, now);
     }
 
-    /// Forgets a player, wherever they are. Must run whenever a connection ends.
-    pub(crate) fn disconnect(&self, player: Uuid) {
-        let mut lobby = self.lobby();
-        lobby.waiting.retain(|client| client.id != player);
-        if let Some(index) = lobby.session_of(player) {
-            let session = &mut lobby.sessions[index];
-            session.clients.retain(|client| client.id != player);
-            let events = session.game.leave(player);
-            lobby.publish(index, &events);
-        }
-        log::debug!("Player {player} disconnected");
+    /// Enforces the time limits. Must run regularly.
+    pub(crate) fn tick(&self, now: Instant) {
+        self.lobby().tick(now);
     }
 
-    /// Number of players waiting and of games running.
+    /// Number of players waiting and of games.
     #[cfg(test)]
     pub(crate) fn counts(&self) -> (usize, usize) {
         let lobby = self.lobby();
-        (lobby.waiting.len(), lobby.sessions.len())
+        let waiting = lobby.queues.values().map(Vec::len).sum();
+        (waiting, lobby.sessions.len())
+    }
+
+    /// See [`crate::rules::Game::make_broke`].
+    #[cfg(test)]
+    pub(crate) fn make_broke(&self, player: Uuid, now: Instant) {
+        let result = self.lobby().in_session(player, now, |session| {
+            session.play(now, |game| {
+                game.make_broke(player);
+                Ok(vec![])
+            })
+        });
+        result.unwrap();
     }
 
     fn lobby(&self) -> MutexGuard<'_, Lobby> {
         // A panic in one game must not take the other games down with it.
         self.lobby.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[derive(Debug, Default)]
+struct Lobby {
+    /// Players waiting for a game, by number of players they want in it.
+    queues: HashMap<usize, Vec<Client>>,
+    sessions: Vec<Session>,
+    limits: TimeLimits,
+}
+
+impl Lobby {
+    fn hello(&mut self, name: &str, token: Option<Uuid>, outbox: Outbox, now: Instant) -> Client {
+        let resumed = token.and_then(|token| {
+            self.sessions.iter_mut().find_map(|session| {
+                let player = session.player_with_token(token)?;
+                session.reconnect(player, outbox.clone(), now)
+            })
+        });
+        resumed.unwrap_or_else(|| {
+            let client = Client {
+                id: Uuid::new_v4(),
+                token: Uuid::new_v4(),
+                name: name.to_owned(),
+                outbox,
+            };
+            client.outbox.send(&ServerMessage::Welcome {
+                player: client.id,
+                token: client.token,
+            });
+            client
+        })
+    }
+
+    fn handle(
+        &mut self,
+        client: &Client,
+        message: ClientMessage,
+        now: Instant,
+    ) -> Result<(), Rejection> {
+        let player = client.id;
+        match message {
+            ClientMessage::Hello { .. } => Err(Rejection::AlreadyIdentified),
+            ClientMessage::JoinQueue { players } => self.join_queue(client, players, now),
+            // The game may have started before this message arrived.
+            ClientMessage::LeaveQueue if self.session_of(player).is_some() => {
+                Err(Rejection::AlreadyInGame)
+            }
+            ClientMessage::LeaveQueue => {
+                self.leave_queue(|waiting| waiting.id == player);
+                client.outbox.send(&ServerMessage::QueueLeft);
+                Ok(())
+            }
+            ClientMessage::LeaveGame => {
+                self.leave_game(player, now);
+                client.outbox.send(&ServerMessage::GameLeft);
+                Ok(())
+            }
+            ClientMessage::Roll => self.in_session(player, now, |s| {
+                s.play(now, |g| g.roll(player, roll_dice()))
+            }),
+            ClientMessage::Buy => self.in_session(player, now, |s| s.play(now, |g| g.buy(player))),
+            ClientMessage::Decline => {
+                self.in_session(player, now, |s| s.play(now, |g| g.decline(player)))
+            }
+            ClientMessage::Rematch => self.in_session(player, now, |s| s.ask_rematch(player)),
+            #[cfg(debug_assertions)]
+            ClientMessage::DebugTakeAllProperties => self.in_session(player, now, |s| {
+                s.play(now, |g| g.debug_take_all_properties(player))
+            }),
+        }
+    }
+
+    /// Queues a player, and starts their game once enough are waiting.
+    fn join_queue(
+        &mut self,
+        client: &Client,
+        players: usize,
+        now: Instant,
+    ) -> Result<(), Rejection> {
+        if !PLAYERS_PER_GAME.contains(&players) {
+            return Err(Rejection::InvalidPlayerCount);
+        }
+        if self.queues.values().flatten().any(|c| c.id == client.id) {
+            return Err(Rejection::AlreadyInQueue);
+        }
+        if let Some(index) = self.session_of(client.id) {
+            if !self.sessions[index].is_over() {
+                return Err(Rejection::AlreadyInGame);
+            }
+            self.leave_game(client.id, now);
+        }
+
+        let queue = self.queues.entry(players).or_default();
+        queue.push(client.clone());
+        if queue.len() == players {
+            let clients = mem::take(queue);
+            self.sessions
+                .push(Session::start(clients, self.limits, now));
+        } else {
+            announce_queue(queue, players);
+        }
+        Ok(())
+    }
+
+    fn leave_queue(&mut self, is_leaving: impl Fn(&Client) -> bool) {
+        for (&players, queue) in &mut self.queues {
+            let before = queue.len();
+            queue.retain(|client| !is_leaving(client));
+            if queue.len() < before {
+                announce_queue(queue, players);
+            }
+        }
+    }
+
+    fn leave_game(&mut self, player: Uuid, now: Instant) {
+        if let Some(index) = self.session_of(player) {
+            self.sessions[index].leave(player, now);
+            self.settle(index, now);
+        }
+    }
+
+    fn connection_lost(&mut self, outbox: &Outbox, now: Instant) {
+        self.leave_queue(|client| client.outbox.is_same_connection(outbox));
+        for index in (0..self.sessions.len()).rev() {
+            self.sessions[index].connection_lost(outbox, now);
+            self.settle(index, now);
+        }
+    }
+
+    fn tick(&mut self, now: Instant) {
+        for index in (0..self.sessions.len()).rev() {
+            self.sessions[index].tick(now);
+            self.settle(index, now);
+        }
+    }
+
+    /// Runs `action` on the game the player is in.
+    fn in_session(
+        &mut self,
+        player: Uuid,
+        now: Instant,
+        action: impl FnOnce(&mut Session) -> Result<(), Rejection>,
+    ) -> Result<(), Rejection> {
+        let index = self.session_of(player).ok_or(Rejection::NotInGame)?;
+        action(&mut self.sessions[index])?;
+        self.settle(index, now);
+        Ok(())
+    }
+
+    /// Replaces a game with its rematch, or drops it once it can't have one.
+    /// Must run after every change to a session. The last session may move to
+    /// `index`, so go backwards when settling several of them.
+    fn settle(&mut self, index: usize, now: Instant) {
+        if let Some(clients) = self.sessions[index].take_rematch() {
+            self.sessions[index] = Session::start(clients, self.limits, now);
+        } else if self.sessions[index].is_finished() {
+            self.sessions.swap_remove(index);
+        }
+    }
+
+    fn session_of(&self, player: Uuid) -> Option<usize> {
+        self.sessions.iter().position(|session| session.has(player))
+    }
+}
+
+fn announce_queue(queue: &[Client], players: usize) {
+    for client in queue {
+        client.outbox.send(&ServerMessage::QueueStatus {
+            waiting: queue.len(),
+            players,
+        });
     }
 }

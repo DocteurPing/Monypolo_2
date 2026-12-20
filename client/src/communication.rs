@@ -1,134 +1,155 @@
-use crate::game_state::{handle_message_in_game, GamesState};
-use crate::ui::toast::ToastCount;
+use crate::game_state::{handle_network_event, GameUi, GamesState};
 use async_channel::{unbounded, Receiver, Sender};
-use bevy::prelude::{Assets, Commands, Deref, DerefMut, Mesh, Query, ResMut, Resource, Transform};
-use bevy::sprite_render::ColorMaterial;
-use shared::action::{Action, PlayerAction};
+use bevy::prelude::{Deref, Res, ResMut, Resource};
+use shared::protocol::{decode, encode, ClientMessage, ServerMessage, PROTOCOL_VERSION};
+use std::io;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::TcpStream;
+use uuid::Uuid;
 
-#[derive(Resource, Deref, DerefMut)]
-pub(crate) struct MessageReceiver(pub Receiver<String>);
+const RETRY_DELAY: Duration = Duration::from_secs(1);
+
+/// What the network task tells the game.
+#[derive(Debug)]
+pub(crate) enum NetworkEvent {
+    Connected,
+    /// Also sent every time a new attempt to connect fails.
+    Disconnected,
+    Received(ServerMessage),
+}
+
+#[derive(Resource, Deref)]
+pub(crate) struct NetworkReceiver(pub(crate) Receiver<NetworkEvent>);
 
 #[derive(Resource, Clone)]
-pub(crate) struct MessageSender(pub Sender<PlayerAction>);
+pub(crate) struct MessageSender(Sender<ClientMessage>);
 
-pub(crate) async fn send_action(action: Action, data: Option<String>, writer: &mut OwnedWriteHalf) {
-    // Send the player's action to the server
-    // Create an action to send to the server
-    log::debug!("Sending action: {:?}", action);
-    let action = PlayerAction {
-        action_type: action,
-        data, // Add specific data if required
-    };
+impl MessageSender {
+    /// Sends a message to the server. It is dropped if there is no connection.
+    pub(crate) fn send(&self, message: ClientMessage) {
+        log::debug!("Sending {message:?}");
+        // The channel is unbounded, so this only fails once the task is gone.
+        if let Err(e) = self.0.try_send(message) {
+            log::error!("The network task has stopped: {e}");
+        }
+    }
 
-    let serialized_action = serde_json::to_string(&action).unwrap();
-    if let Err(e) = writer
-        .write_all((serialized_action + "\n").as_bytes())
-        .await
-    {
-        log::error!("Error sending action: {:?}", e);
+    /// Introduces the player to the server. Works offline too: they are then
+    /// introduced as soon as there is a connection.
+    pub(crate) fn send_name(&self, name: String) {
+        self.send(hello(name, None));
     }
 }
 
-pub(crate) async fn connect_to_server() -> (BufReader<OwnedReadHalf>, OwnedWriteHalf) {
-    // Connect to the server
-    let stream = TcpStream::connect("127.0.0.1:8080").await.unwrap();
-
-    #[cfg(debug_assertions)]
-    log::debug!("Connected to server!");
-
-    // Split the stream into reader and writer
-    let (reader, writer) = stream.into_split();
-    let reader = BufReader::new(reader);
-
-    (reader, writer)
+fn hello(name: String, token: Option<Uuid>) -> ClientMessage {
+    ClientMessage::Hello {
+        protocol: PROTOCOL_VERSION,
+        name,
+        token,
+    }
 }
 
-async fn handle_server_communication(
-    tx_server: Sender<String>,
-    rx_client: Receiver<PlayerAction>,
-    mut reader: BufReader<OwnedReadHalf>,
-    mut writer: OwnedWriteHalf,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut buf = String::new();
+/// Starts the task that talks to the server, for as long as the game runs.
+pub(crate) fn start_network(address: String) -> (NetworkReceiver, MessageSender) {
+    let (to_game, from_network) = unbounded();
+    let (to_network, from_game) = unbounded();
+    tokio::spawn(stay_connected(address, to_game, from_game));
+    (NetworkReceiver(from_network), MessageSender(to_network))
+}
+
+/// Who the player is, to get back into their game on a new connection.
+struct Identity {
+    name: String,
+    token: Option<Uuid>,
+}
+
+async fn stay_connected(
+    address: String,
+    to_game: Sender<NetworkEvent>,
+    from_game: Receiver<ClientMessage>,
+) {
+    let mut identity = None;
+    while !from_game.is_closed() {
+        let result = match TcpStream::connect(&address).await {
+            Ok(stream) => talk(stream, &to_game, &from_game, &mut identity).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            log::warn!("No connection to {address}: {e}");
+        }
+        let _ = to_game.send(NetworkEvent::Disconnected).await;
+        tokio::time::sleep(RETRY_DELAY).await;
+    }
+}
+
+/// Passes messages back and forth until the connection or the game ends.
+async fn talk(
+    stream: TcpStream,
+    to_game: &Sender<NetworkEvent>,
+    from_game: &Receiver<ClientMessage>,
+    identity: &mut Option<Identity>,
+) -> io::Result<()> {
+    let (reader, mut writer) = stream.into_split();
+    let mut lines = BufReader::new(reader).lines();
+
+    // What was asked while offline is outdated by now, except for a name.
+    while let Ok(message) = from_game.try_recv() {
+        if let ClientMessage::Hello { name, token, .. } = message {
+            *identity = Some(Identity { name, token });
+        }
+    }
+    let _ = to_game.send(NetworkEvent::Connected).await;
+    if let Some(Identity { name, token }) = identity {
+        let hello = hello(name.clone(), *token);
+        writer.write_all(encode(&hello).as_bytes()).await?;
+    }
+
     loop {
         tokio::select! {
-            // Read from the server
-            result = reader.read_line(&mut buf) => {
-                match result {
-                    Ok(0) => {
-                        log::error!("Server closed connection");
-                        return Err("Server closed connection".into());
-                    }
-                    Ok(_) => {
-                        #[cfg(debug_assertions)]
-                        log::debug!("Server: {}", buf.trim());
-                        tx_server.send(buf.clone()).await.unwrap();
-                        if buf.trim() == "Goodbye!" {
-                            return Ok(());
-                        }
-                    }
+            line = lines.next_line() => {
+                let line = line?.ok_or(io::ErrorKind::UnexpectedEof)?;
+                let message = match decode::<ServerMessage>(&line) {
+                    Ok(message) => message,
                     Err(e) => {
-                        log::error!("Error reading from server: {:?}", e);
-                        return Err(e.into());
+                        log::error!("Received an invalid message ({e}): {line}");
+                        continue;
                     }
+                };
+                match (&message, &mut *identity) {
+                    (ServerMessage::Welcome { token, .. }, Some(identity)) => {
+                        identity.token = Some(*token);
+                    }
+                    // The name was refused, so don't introduce them with it again.
+                    (ServerMessage::Rejected { .. }, Some(Identity { token: None, .. })) => {
+                        *identity = None;
+                    }
+                    _ => {}
                 }
-                buf.clear();
+                let _ = to_game.send(NetworkEvent::Received(message)).await;
             }
-            // Write to the server
-            action = rx_client.recv() => {
-                match action {
-                    Ok(action) => {
-                        log::debug!("Sending message: {:?}", action.action_type);
-                        send_action(action.action_type, action.data, &mut writer).await;
-                    }
-                    Err(e) => {
-                        log::debug!("No message to send");
-                        return Err(e.into());
-                    }
+            message = from_game.recv() => {
+                let Ok(message) = message else {
+                    return Ok(()); // The game was closed.
+                };
+                if let ClientMessage::Hello { name, token, .. } = &message {
+                    *identity = Some(Identity { name: name.clone(), token: *token });
                 }
+                writer.write_all(encode(&message).as_bytes()).await?;
             }
         }
     }
 }
 
-pub(crate) fn receive_message(
-    receiver: ResMut<MessageReceiver>,
-    mut game_state: ResMut<GamesState>,
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<ColorMaterial>>,
-    transforms: Query<&mut Transform>,
-    toast_count: ResMut<ToastCount>,
+pub(crate) fn receive_messages(
+    receiver: Res<NetworkReceiver>,
+    mut state: ResMut<GamesState>,
+    mut ui: GameUi,
 ) {
-    if let Ok(message) = receiver.0.try_recv() {
-        log::debug!("Processing message: {}", message.trim());
-        // Update game state based on the received message
-        // Example: Parse and handle the message
-        handle_message_in_game(
-            &message,
-            &mut game_state,
-            &mut commands,
-            &mut meshes,
-            &mut materials,
-            transforms,
-            toast_count,
-        );
+    while let Ok(event) = receiver.try_recv() {
+        handle_network_event(event, &mut state, &mut ui);
     }
 }
 
-pub(crate) async fn setup_network() -> (Receiver<String>, Sender<PlayerAction>) {
-    let (tx_server, rx_server) = unbounded();
-    let (tx_client, rx_client) = unbounded::<PlayerAction>();
-
-    // Spawn the Tokio task for network communication
-    tokio::spawn(async move {
-        let (reader, writer) = connect_to_server().await;
-        if let Err(e) = handle_server_communication(tx_server, rx_client, reader, writer).await {
-            log::error!("Error in server communication: {:?}", e);
-        }
-    });
-    (rx_server, tx_client)
-}
+#[cfg(test)]
+mod tests;

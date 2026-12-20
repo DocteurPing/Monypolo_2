@@ -1,23 +1,29 @@
+mod client;
 mod communication;
 mod rules;
 mod server_state;
+mod session;
 #[cfg(test)]
 mod test;
-mod wire;
 
 use crate::communication::serve;
 use crate::server_state::ServerState;
+use shared::protocol::server_address;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() {
     env_logger::init();
-    let state = Arc::new(ServerState::default());
-    let listener = TcpListener::bind("127.0.0.1:8080").await.unwrap();
+    let address = server_address();
+    let listener = match TcpListener::bind(&address).await {
+        Ok(listener) => listener,
+        Err(e) => {
+            eprintln!("Cannot listen on {address}: {e}");
+            std::process::exit(1);
+        }
+    };
+    println!("Server running on {address}");
 
-    println!("Server running on 127.0.0.1:8080");
-    log::debug!("Server started!");
-
-    serve(listener, state).await;
+    serve(listener, Arc::new(ServerState::default())).await;
 }

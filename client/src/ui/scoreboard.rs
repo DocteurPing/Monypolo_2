@@ -65,8 +65,9 @@ pub(crate) fn spawn_scoreboard(hud: &mut ChildSpawnerCommands) {
     });
 }
 
-fn spawn_cells(row: &mut ChildSpawnerCommands, seat: usize) {
-    let cell = |column| ScoreboardCell { seat, column };
+/// Spawns a circle with the color of the player in this seat. `initial` is the
+/// text in it.
+pub(crate) fn spawn_badge(row: &mut ChildSpawnerCommands, seat: usize, initial: impl Bundle) {
     let color = theme::player_color(seat);
     row.spawn((
         Node {
@@ -81,11 +82,15 @@ fn spawn_cells(row: &mut ChildSpawnerCommands, seat: usize) {
         BackgroundColor(color),
     ))
     .with_child((
-        Text::default(),
         theme::body_font(11.0),
         TextColor(theme::ink_for(color)),
-        cell(Column::Initial),
+        initial,
     ));
+}
+
+fn spawn_cells(row: &mut ChildSpawnerCommands, seat: usize) {
+    let cell = |column| ScoreboardCell { seat, column };
+    spawn_badge(row, seat, (Text::default(), cell(Column::Initial)));
     // Takes the space that the others leave, and cuts off what doesn't fit.
     row.spawn(Node {
         flex_grow: 1.0,

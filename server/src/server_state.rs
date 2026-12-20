@@ -1,7 +1,10 @@
 use crate::client::{Client, Outbox};
+use crate::room::{random_code, Room};
 use crate::rules::Game;
 use crate::session::{roll_dice, Session, TimeLimits};
-use shared::protocol::{ClientMessage, GameEvent, Rejection, ServerMessage, PLAYERS_PER_GAME};
+use shared::protocol::{
+    clean_code, ClientMessage, GameEvent, Rejection, ServerMessage, PLAYERS_PER_GAME,
+};
 use std::collections::HashMap;
 use std::mem;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -48,12 +51,18 @@ impl ServerState {
         self.lobby().tick(now);
     }
 
-    /// Number of players waiting and of games.
+    /// Number of players in the queue and of games.
     #[cfg(test)]
     pub(crate) fn counts(&self) -> (usize, usize) {
         let lobby = self.lobby();
         let waiting = lobby.queues.values().map(Vec::len).sum();
         (waiting, lobby.sessions.len())
+    }
+
+    /// Number of private games that have not started.
+    #[cfg(test)]
+    pub(crate) fn room_count(&self) -> usize {
+        self.lobby().rooms.len()
     }
 
     /// See [`crate::rules::Game::make_broke`].
@@ -78,6 +87,9 @@ impl ServerState {
 struct Lobby {
     /// Players waiting for a game, by number of players they want in it.
     queues: HashMap<usize, Vec<Client>>,
+    /// Private games that have not started. A player is never in more than one
+    /// queue, room or running game.
+    rooms: Vec<Room>,
     sessions: Vec<Session>,
     limits: TimeLimits,
 }
@@ -91,6 +103,9 @@ impl Lobby {
             })
         });
         resumed.unwrap_or_else(|| {
+            // The server may not have noticed yet that the old connection died.
+            // Nobody should wait for a player who isn't there.
+            self.stop_waiting(|waiting| Some(waiting.token) == token);
             let client = Client {
                 id: Uuid::new_v4(),
                 token: Uuid::new_v4(),
@@ -115,13 +130,16 @@ impl Lobby {
         match message {
             ClientMessage::Hello { .. } => Err(Rejection::AlreadyIdentified),
             ClientMessage::JoinQueue { players } => self.join_queue(client, players, now),
+            ClientMessage::CreateRoom => self.create_room(client, now),
+            ClientMessage::JoinRoom { code } => self.join_room(client, &code, now),
+            ClientMessage::StartRoom => self.start_room(player, now),
             // The game may have started before this message arrived.
-            ClientMessage::LeaveQueue if self.session_of(player).is_some() => {
+            ClientMessage::StopWaiting if self.session_of(player).is_some() => {
                 Err(Rejection::AlreadyInGame)
             }
-            ClientMessage::LeaveQueue => {
-                self.leave_queue(|waiting| waiting.id == player);
-                client.outbox.send(&ServerMessage::QueueLeft);
+            ClientMessage::StopWaiting => {
+                self.stop_waiting(|waiting| waiting.id == player);
+                client.outbox.send(&ServerMessage::WaitingStopped);
                 Ok(())
             }
             ClientMessage::LeaveGame => {
@@ -146,29 +164,95 @@ impl Lobby {
         if !PLAYERS_PER_GAME.contains(&players) {
             return Err(Rejection::InvalidPlayerCount);
         }
-        if self.queues.values().flatten().any(|c| c.id == client.id) {
-            return Err(Rejection::AlreadyInQueue);
-        }
-        if let Some(index) = self.session_of(client.id) {
-            if !self.sessions[index].is_over() {
-                return Err(Rejection::AlreadyInGame);
-            }
-            self.leave_game(client.id, now);
-        }
+        self.check_free(client.id)?;
+        self.leave_game(client.id, now);
 
         let queue = self.queues.entry(players).or_default();
         queue.push(client.clone());
         if queue.len() == players {
             let clients = mem::take(queue);
             self.sessions
-                .push(Session::start(clients, self.limits, now));
+                .push(Session::start(clients, None, self.limits, now));
         } else {
             announce_queue(queue, players);
         }
         Ok(())
     }
 
-    fn leave_queue(&mut self, is_leaving: impl Fn(&Client) -> bool) {
+    /// Opens a private game with this player as the host.
+    fn create_room(&mut self, client: &Client, now: Instant) -> Result<(), Rejection> {
+        self.check_free(client.id)?;
+        self.leave_game(client.id, now);
+        let mut code = random_code();
+        while self.room_with(&code).is_some() || self.has_started(&code) {
+            code = random_code();
+        }
+        self.rooms.push(Room::open(code, client.clone()));
+        Ok(())
+    }
+
+    fn join_room(&mut self, client: &Client, code: &str, now: Instant) -> Result<(), Rejection> {
+        self.check_free(client.id)?;
+        let code = clean_code(code).ok_or(Rejection::NoSuchRoom)?;
+        let Some(index) = self.room_with(&code) else {
+            return Err(if self.has_started(&code) {
+                Rejection::RoomStarted
+            } else {
+                Rejection::NoSuchRoom
+            });
+        };
+        if self.rooms[index].is_full() {
+            return Err(Rejection::RoomFull);
+        }
+        self.leave_game(client.id, now);
+        self.rooms[index].join(client.clone());
+        Ok(())
+    }
+
+    /// Starts the private game that this player is the host of.
+    fn start_room(&mut self, player: Uuid, now: Instant) -> Result<(), Rejection> {
+        let index = self.rooms.iter().position(|room| room.has(player));
+        let index = index.ok_or(Rejection::NotInRoom)?;
+        self.rooms[index].check_start(player)?;
+        let (code, clients) = self.rooms.swap_remove(index).into_parts();
+        self.sessions
+            .push(Session::start(clients, Some(code), self.limits, now));
+        Ok(())
+    }
+
+    /// Whether a player can wait for a new game. They can if they are still in
+    /// one that is over, which they then have to leave.
+    fn check_free(&self, player: Uuid) -> Result<(), Rejection> {
+        if self.queues.values().flatten().any(|c| c.id == player) {
+            return Err(Rejection::AlreadyInQueue);
+        }
+        if self.rooms.iter().any(|room| room.has(player)) {
+            return Err(Rejection::AlreadyInRoom);
+        }
+        let session = self.session_of(player).map(|index| &self.sessions[index]);
+        if session.is_some_and(|session| !session.is_over()) {
+            return Err(Rejection::AlreadyInGame);
+        }
+        Ok(())
+    }
+
+    fn room_with(&self, code: &str) -> Option<usize> {
+        self.rooms.iter().position(|room| room.code() == code)
+    }
+
+    /// Whether a private game with this code is being played.
+    fn has_started(&self, code: &str) -> bool {
+        let mut codes = self.sessions.iter().map(Session::code);
+        codes.any(|started| started == Some(code))
+    }
+
+    /// Takes players out of the queues and the private games that have not
+    /// started, and drops those that are empty.
+    fn stop_waiting(&mut self, is_leaving: impl Fn(&Client) -> bool) {
+        for room in &mut self.rooms {
+            room.remove(&is_leaving);
+        }
+        self.rooms.retain(|room| !room.is_empty());
         for (&players, queue) in &mut self.queues {
             let before = queue.len();
             queue.retain(|client| !is_leaving(client));
@@ -186,7 +270,7 @@ impl Lobby {
     }
 
     fn connection_lost(&mut self, outbox: &Outbox, now: Instant) {
-        self.leave_queue(|client| client.outbox.is_same_connection(outbox));
+        self.stop_waiting(|client| client.outbox.is_same_connection(outbox));
         for index in (0..self.sessions.len()).rev() {
             self.sessions[index].connection_lost(outbox, now);
             self.settle(index, now);
@@ -218,7 +302,8 @@ impl Lobby {
     /// `index`, so go backwards when settling several of them.
     fn settle(&mut self, index: usize, now: Instant) {
         if let Some(clients) = self.sessions[index].take_rematch() {
-            self.sessions[index] = Session::start(clients, self.limits, now);
+            let code = self.sessions[index].code().map(str::to_owned);
+            self.sessions[index] = Session::start(clients, code, self.limits, now);
         } else if self.sessions[index].is_finished() {
             self.sessions.swap_remove(index);
         }
@@ -255,7 +340,10 @@ fn play(
         // These are not about the game itself.
         ClientMessage::Hello { .. }
         | ClientMessage::JoinQueue { .. }
-        | ClientMessage::LeaveQueue
+        | ClientMessage::CreateRoom
+        | ClientMessage::JoinRoom { .. }
+        | ClientMessage::StartRoom
+        | ClientMessage::StopWaiting
         | ClientMessage::LeaveGame
         | ClientMessage::Rematch => Err(Rejection::NotNow),
     }

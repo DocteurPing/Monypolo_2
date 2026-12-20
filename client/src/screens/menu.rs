@@ -3,18 +3,21 @@ use crate::game_state::GamesState;
 use crate::screens::GameStateEnum;
 use crate::tools::despawn_screen;
 use crate::ui::buttons::{spawn_button, ButtonKind};
-use crate::ui::live::{LiveText, ShownWhen};
+use crate::ui::live::{LiveText, LiveTextColor, ShownWhen};
 use crate::ui::theme;
 use crate::ui::toast::{spawn_toast, ToastCount, ToastKind};
 use bevy::{app::AppExit, prelude::*};
 use bevy_simple_text_input::{
-    TextInput, TextInputPlugin, TextInputSettings, TextInputSubmitMessage, TextInputTextColor,
-    TextInputTextFont, TextInputValue,
+    TextInput, TextInputCursorPos, TextInputInactive, TextInputPlugin, TextInputSettings,
+    TextInputSubmitMessage, TextInputTextColor, TextInputTextFont, TextInputValue,
 };
-use shared::protocol::{clean_name, ClientMessage, MAX_NAME_LENGTH, PLAYERS_PER_GAME};
+use shared::protocol::{
+    clean_code, clean_name, ClientMessage, MAX_NAME_LENGTH, PLAYERS_PER_GAME, ROOM_CODE_LENGTH,
+};
 
 const CONTENT_WIDTH: f32 = 280.0;
 const BUTTON_SIZE: Vec2 = Vec2::new(CONTENT_WIDTH, 52.0);
+const CODE_BUTTON_SIZE: Vec2 = Vec2::new(88.0, 48.0);
 
 pub(crate) fn menu_plugin(app: &mut App) {
     app.add_plugins(TextInputPlugin)
@@ -26,8 +29,11 @@ pub(crate) fn menu_plugin(app: &mut App) {
         )
         .add_systems(
             Update,
-            (menu_action, update_player_count)
-                .chain()
+            (
+                (menu_action, update_player_count).chain(),
+                choose_input,
+                capitalize_code,
+            )
                 .run_if(in_state(GameStateEnum::Menu)),
         );
 }
@@ -40,12 +46,23 @@ struct OnMainMenuScreen;
 #[derive(Resource, PartialEq, Debug)]
 pub(crate) struct PlayerCount(pub(crate) usize);
 
+/// What the player types into a field.
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum MenuInput {
+    Name,
+    /// The code of a private game.
+    Code,
+}
+
 // All actions that can be triggered from a button click
 #[derive(Component, Clone, Copy)]
 pub(crate) enum MenuButtonAction {
     SetName,
     SetPlayerCount(usize),
     Join,
+    /// Joins the private game with the code that was typed.
+    JoinRoom,
+    CreateRoom,
     Quit,
 }
 
@@ -105,7 +122,10 @@ fn menu_setup(mut commands: Commands, state: Res<GamesState>, players: Res<Playe
                         .with_children(|section| spawn_name_entry(section, &state.local_name));
                     panel
                         .spawn((column(theme::SPACING_SM), ShownWhen::new(has_name)))
-                        .with_children(|section| spawn_game_choice(section, players.0));
+                        .with_children(|section| {
+                            spawn_game_choice(section, players.0);
+                            spawn_private_choice(section, state.lost_code.as_deref());
+                        });
                     let quit = MenuButtonAction::Quit;
                     spawn_button(panel, "Quit", ButtonKind::Secondary, BUTTON_SIZE, quit);
                     panel.spawn((
@@ -125,28 +145,17 @@ fn spawn_name_entry(section: &mut ChildSpawnerCommands, name: &str) {
         theme::body_font(16.0),
         TextColor(theme::COLOR_TEXT_SECONDARY),
     ));
-    section.spawn((
+    spawn_input(
+        section,
+        MenuInput::Name,
+        name,
+        MAX_NAME_LENGTH,
         Node {
             width: Val::Px(CONTENT_WIDTH),
-            border: UiRect::all(Val::Px(2.0)),
-            border_radius: BorderRadius::all(Val::Px(theme::RADIUS_SM)),
-            padding: UiRect::all(Val::Px(theme::SPACING_SM)),
             margin: UiRect::bottom(Val::Px(theme::SPACING_SM)),
             ..default()
         },
-        BorderColor::all(theme::COLOR_PANEL_BORDER),
-        BackgroundColor(theme::COLOR_BACKGROUND),
-        TextInput,
-        TextInputValue(name.to_owned()),
-        TextInputSettings {
-            // It may be refused, or have to wait for a connection.
-            retain_on_submit: true,
-            max_length: Some(MAX_NAME_LENGTH as u16),
-            ..default()
-        },
-        TextInputTextFont(theme::body_font(20.0)),
-        TextInputTextColor(TextColor(theme::COLOR_TEXT_PRIMARY)),
-    ));
+    );
     let action = MenuButtonAction::SetName;
     spawn_button(
         section,
@@ -155,6 +164,38 @@ fn spawn_name_entry(section: &mut ChildSpawnerCommands, name: &str) {
         BUTTON_SIZE,
         action,
     );
+}
+
+/// Spawns a field with a text in it. `node` is for its size and margins.
+fn spawn_input(
+    parent: &mut ChildSpawnerCommands,
+    input: MenuInput,
+    text: &str,
+    max_length: usize,
+    node: Node,
+) {
+    parent.spawn((
+        Node {
+            border: UiRect::all(Val::Px(theme::PANEL_BORDER_WIDTH)),
+            border_radius: BorderRadius::all(Val::Px(theme::RADIUS_SM)),
+            padding: UiRect::all(Val::Px(theme::SPACING_SM)),
+            align_items: AlignItems::Center,
+            ..node
+        },
+        BorderColor::all(theme::COLOR_PANEL_BORDER),
+        BackgroundColor(theme::COLOR_BACKGROUND),
+        input,
+        TextInput,
+        TextInputValue(text.to_owned()),
+        TextInputSettings {
+            // It may be refused, or have to wait for a connection.
+            retain_on_submit: true,
+            max_length: Some(max_length as u16),
+            ..default()
+        },
+        TextInputTextFont(theme::body_font(20.0)),
+        TextInputTextColor(TextColor(theme::COLOR_TEXT_PRIMARY)),
+    ));
 }
 
 /// Shown once the player has a name.
@@ -198,6 +239,78 @@ fn spawn_game_choice(section: &mut ChildSpawnerCommands, players: usize) {
     );
 }
 
+/// Games that are only for those who know the code.
+fn spawn_private_choice(section: &mut ChildSpawnerCommands, code: Option<&str>) {
+    section.spawn((
+        LiveText::new(|state| {
+            let problem = state.code_problem.clone();
+            problem.unwrap_or_else(|| "Or enter a friend's code".to_owned())
+        }),
+        LiveTextColor::new(|state| {
+            if state.code_problem.is_some() {
+                theme::COLOR_DANGER_TEXT
+            } else {
+                theme::COLOR_TEXT_SECONDARY
+            }
+        }),
+        theme::body_font(16.0),
+        Node {
+            margin: UiRect::top(Val::Px(theme::SPACING_MD)),
+            ..default()
+        },
+    ));
+    section
+        .spawn(Node {
+            width: Val::Px(CONTENT_WIDTH),
+            column_gap: Val::Px(theme::SPACING_SM),
+            ..default()
+        })
+        .with_children(|row| {
+            let node = Node {
+                flex_grow: 1.0,
+                ..default()
+            };
+            let code = code.unwrap_or_default();
+            spawn_input(row, MenuInput::Code, code, ROOM_CODE_LENGTH, node);
+            let (kind, action) = (ButtonKind::Secondary, MenuButtonAction::JoinRoom);
+            spawn_button(row, "Join", kind, CODE_BUTTON_SIZE, action);
+        });
+    let (kind, action) = (ButtonKind::Secondary, MenuButtonAction::CreateRoom);
+    spawn_button(section, "Create private game", kind, BUTTON_SIZE, action);
+}
+
+/// What is typed goes into the only field on screen.
+fn choose_input(state: Res<GamesState>, mut inputs: Query<(&MenuInput, &mut TextInputInactive)>) {
+    let shown = if has_name(&state) {
+        MenuInput::Code
+    } else {
+        MenuInput::Name
+    };
+    for (input, mut inactive) in &mut inputs {
+        let is_inactive = *input != shown;
+        if inactive.0 != is_inactive {
+            inactive.0 = is_inactive;
+        }
+    }
+}
+
+/// Shows the code in the way that the others see it.
+fn capitalize_code(
+    mut inputs: Query<
+        (&MenuInput, &mut TextInputValue, &mut TextInputCursorPos),
+        Changed<TextInputValue>,
+    >,
+) {
+    for (input, mut value, mut cursor) in &mut inputs {
+        let is_lower = value.0.contains(|c: char| c.is_ascii_lowercase());
+        if *input == MenuInput::Code && is_lower {
+            value.0.make_ascii_uppercase();
+            // Otherwise the cursor would jump to the end.
+            cursor.set_changed();
+        }
+    }
+}
+
 fn player_count_kind(count: usize, chosen: usize) -> ButtonKind {
     if count == chosen {
         ButtonKind::Selected
@@ -233,7 +346,7 @@ fn menu_action(
         (Changed<Interaction>, With<Button>),
     >,
     mut submissions: MessageReader<TextInputSubmitMessage>,
-    name_input: Query<&TextInputValue, With<TextInput>>,
+    inputs: Query<(&MenuInput, &TextInputValue)>,
     sender: Res<MessageSender>,
     mut app_exit_events: MessageWriter<AppExit>,
     mut game_state_enum: ResMut<NextState<GameStateEnum>>,
@@ -245,9 +358,19 @@ fn menu_action(
         let kind = ToastKind::Warning;
         spawn_toast(&mut commands, text, kind, 3.0, &mut toast_count);
     };
-    // Enter does the same as the "Set name" button.
-    let has_submitted = submissions.read().count() > 0 && !has_name(&state);
-    let submitted = has_submitted.then_some(&MenuButtonAction::SetName);
+    let typed = |wanted: MenuInput| {
+        let mut inputs = inputs.iter().filter(|(input, _)| **input == wanted);
+        inputs.next().map_or("", |(_, value)| value.0.as_str())
+    };
+    // Enter does the same as the button that belongs to the field.
+    let submitted = submissions.read().last().and_then(|_| {
+        if !has_name(&state) {
+            Some(&MenuButtonAction::SetName)
+        } else {
+            let has_code = !typed(MenuInput::Code).is_empty();
+            has_code.then_some(&MenuButtonAction::JoinRoom)
+        }
+    });
     let pressed = interaction_query
         .iter()
         .filter(|(interaction, _)| **interaction == Interaction::Pressed)
@@ -258,10 +381,7 @@ fn menu_action(
                 app_exit_events.write(AppExit::Success);
             }
             MenuButtonAction::SetName => {
-                let Ok(value) = name_input.single() else {
-                    continue;
-                };
-                let Some(name) = clean_name(&value.0) else {
+                let Some(name) = clean_name(typed(MenuInput::Name)) else {
                     warn(format!(
                         "Please enter a name of 1 to {MAX_NAME_LENGTH} characters"
                     ));
@@ -271,13 +391,26 @@ fn menu_action(
                 sender.send_name(name.to_owned());
             }
             MenuButtonAction::SetPlayerCount(count) => players.0 = *count,
+            // The server has not answered to an earlier click yet.
+            _ if state.is_waiting => {}
+            _ if state.is_offline => warn("There is no connection to the server".to_owned()),
             MenuButtonAction::Join => {
-                if state.is_offline {
-                    warn("There is no connection to the server".to_owned());
-                    continue;
-                }
                 sender.send(ClientMessage::JoinQueue { players: players.0 });
                 game_state_enum.set(GameStateEnum::Game);
+            }
+            MenuButtonAction::JoinRoom => {
+                let Some(code) = clean_code(typed(MenuInput::Code)) else {
+                    state.code_problem = Some(format!("A code has {ROOM_CODE_LENGTH} characters"));
+                    continue;
+                };
+                // The next screen has to wait until the code is accepted.
+                state.code_problem = None;
+                state.is_waiting = true;
+                sender.send(ClientMessage::JoinRoom { code });
+            }
+            MenuButtonAction::CreateRoom => {
+                state.is_waiting = true;
+                sender.send(ClientMessage::CreateRoom);
             }
         }
     }

@@ -10,39 +10,39 @@ use tokio::sync::mpsc::Receiver;
 use uuid::Uuid;
 
 /// A server and a clock that only moves when told to.
-struct World {
-    state: ServerState,
+pub(super) struct World {
+    pub(super) state: ServerState,
     now: Instant,
 }
 
-struct Player {
-    client: Client,
+pub(super) struct Player {
+    pub(super) client: Client,
     lines: Receiver<String>,
 }
 
 impl World {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         World {
             state: ServerState::default(),
             now: Instant::now(),
         }
     }
 
-    fn connect(&self, name: &str) -> Player {
+    pub(super) fn connect(&self, name: &str) -> Player {
         self.connect_with(name, None)
     }
 
-    fn connect_with(&self, name: &str, token: Option<Uuid>) -> Player {
+    pub(super) fn connect_with(&self, name: &str, token: Option<Uuid>) -> Player {
         let (outbox, lines) = Outbox::new();
         let client = self.state.hello(name, token, outbox, self.now);
         Player { client, lines }
     }
 
-    fn send(&self, player: &Player, message: ClientMessage) {
+    pub(super) fn send(&self, player: &Player, message: ClientMessage) {
         self.state.handle(&player.client, message, self.now);
     }
 
-    fn disconnect(&self, player: &Player) {
+    pub(super) fn disconnect(&self, player: &Player) {
         self.state.connection_lost(&player.client.outbox, self.now);
     }
 
@@ -53,30 +53,35 @@ impl World {
 
     /// Players who just started a game together, with nothing left to read.
     /// The one whose turn it is comes first.
-    fn start_game<const N: usize>(&self) -> [Player; N] {
+    pub(super) fn start_game<const N: usize>(&self) -> [Player; N] {
         let mut players: [Player; N] = std::array::from_fn(|_| self.connect("Player"));
         for player in &players {
             self.send(player, ClientMessage::JoinQueue { players: N });
         }
-        let first = players[0].state().current_player;
-        let seat = players.iter().position(|p| p.client.id == first).unwrap();
-        players.rotate_left(seat);
-        for player in &mut players {
-            player.read();
-        }
+        sort_by_turn(&mut players);
         players
     }
 }
 
+/// Moves the player whose turn it is to the front, and leaves nothing to read.
+pub(super) fn sort_by_turn(players: &mut [Player]) {
+    let first = players[0].state().current_player;
+    let seat = players.iter().position(|p| p.client.id == first).unwrap();
+    players.rotate_left(seat);
+    for player in players {
+        player.read();
+    }
+}
+
 impl Player {
-    fn read(&mut self) -> Vec<ServerMessage> {
+    pub(super) fn read(&mut self) -> Vec<ServerMessage> {
         std::iter::from_fn(|| self.lines.try_recv().ok())
             .map(|line| decode(&line).unwrap())
             .collect()
     }
 
     /// The latest state of the game, out of the unread messages.
-    fn state(&mut self) -> GameSnapshot {
+    pub(super) fn state(&mut self) -> GameSnapshot {
         let mut states = self.read().into_iter().filter_map(|message| match message {
             ServerMessage::GameJoined { state } | ServerMessage::GameUpdated { state, .. } => {
                 Some(state)
@@ -103,7 +108,7 @@ fn limits() -> TimeLimits {
     TimeLimits::default()
 }
 
-fn rejected(reason: Rejection) -> [ServerMessage; 1] {
+pub(super) fn rejected(reason: Rejection) -> [ServerMessage; 1] {
     [ServerMessage::Rejected { reason }]
 }
 
@@ -135,9 +140,9 @@ fn the_queue_is_announced_until_the_game_starts() {
 
     world.send(&ann, ClientMessage::JoinQueue { players: 3 });
     world.send(&bob, ClientMessage::JoinQueue { players: 3 });
-    world.send(&bob, ClientMessage::LeaveQueue);
+    world.send(&bob, ClientMessage::StopWaiting);
     assert_eq!(ann.read(), [status(1), status(2), status(1)]);
-    assert_eq!(bob.read(), [status(2), ServerMessage::QueueLeft]);
+    assert_eq!(bob.read(), [status(2), ServerMessage::WaitingStopped]);
 
     world.send(&bob, ClientMessage::JoinQueue { players: 3 });
     world.send(&cid, ClientMessage::JoinQueue { players: 3 });
@@ -305,9 +310,9 @@ fn leaving_is_always_confirmed() {
     let world = World::new();
     let mut ann = world.connect("Ann");
     ann.read();
-    world.send(&ann, ClientMessage::LeaveQueue);
+    world.send(&ann, ClientMessage::StopWaiting);
     world.send(&ann, ClientMessage::LeaveGame);
-    let confirmations = [ServerMessage::QueueLeft, ServerMessage::GameLeft];
+    let confirmations = [ServerMessage::WaitingStopped, ServerMessage::GameLeft];
     assert_eq!(ann.read(), confirmations);
 }
 
@@ -319,7 +324,7 @@ fn leaving_the_queue_too_late_does_not_hide_the_game() {
     world.send(&ann, ClientMessage::JoinQueue { players: 2 });
     world.send(&bob, ClientMessage::JoinQueue { players: 2 });
     ann.read();
-    world.send(&ann, ClientMessage::LeaveQueue);
+    world.send(&ann, ClientMessage::StopWaiting);
     assert_eq!(ann.read(), rejected(Rejection::AlreadyInGame));
     assert!(bob.state().players.iter().all(|player| !player.is_out));
 }
@@ -539,23 +544,30 @@ fn a_trade_leaves_enough_time_to_answer() {
 }
 
 /// Two players whose game ended with a bankruptcy, so that both are still here.
-fn finished_game(world: &World) -> [Player; 2] {
-    let [mut rich, mut poor] = world.start_game();
+pub(super) fn finished_game(world: &World) -> [Player; 2] {
+    let mut players = world.start_game();
+    finish_game(world, &mut players);
+    players
+}
+
+/// Plays until the second player is bankrupt, and leaves nothing to read. It has
+/// to be the first player's turn.
+pub(super) fn finish_game(world: &World, [rich, poor]: &mut [Player; 2]) {
     #[cfg(debug_assertions)] // Only makes it faster. Release builds don't have it.
-    world.send(&rich, ClientMessage::DebugTakeAllProperties);
+    world.send(rich, ClientMessage::DebugTakeAllProperties);
     for _ in 0..10_000 {
         world.state.make_broke(poor.client.id, world.now);
-        for player in [&rich, &poor] {
+        for player in [&*rich, &*poor] {
             world.send(player, ClientMessage::Roll);
             world.send(player, ClientMessage::Decline);
         }
-        for player in [&rich, &poor] {
+        for player in [&*rich, &*poor] {
             world.send(player, ClientMessage::PassAuction);
         }
         rich.read();
         let is_over = |m: &ServerMessage| matches!(m, ServerMessage::RematchStatus { .. });
         if poor.read().iter().any(is_over) {
-            return [rich, poor];
+            return;
         }
     }
     panic!("nobody went bankrupt");

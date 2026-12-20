@@ -57,6 +57,8 @@ struct Seat {
 #[derive(Debug)]
 pub(crate) struct Session {
     id: Uuid,
+    /// What others typed to join, if it is a private game.
+    code: Option<String>,
     game: Game,
     seats: Vec<Seat>,
     limits: TimeLimits,
@@ -64,12 +66,18 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn start(clients: Vec<Client>, limits: TimeLimits, now: Instant) -> Self {
+    pub(crate) fn start(
+        clients: Vec<Client>,
+        code: Option<String>,
+        limits: TimeLimits,
+        now: Instant,
+    ) -> Self {
         let ids: Vec<Uuid> = clients.iter().map(|client| client.id).collect();
         let first = rand::random_range(0..ids.len());
         let decks = Decks::shuffled(&mut rand::rng());
         let session = Self {
             id: Uuid::new_v4(),
+            code,
             game: Game::new(&ids, MAP1.clone(), decks, first),
             seats: clients
                 .into_iter()
@@ -89,6 +97,10 @@ impl Session {
             state: session.snapshot(now),
         });
         session
+    }
+
+    pub(crate) fn code(&self) -> Option<&str> {
+        self.code.as_deref()
     }
 
     pub(crate) fn is_over(&self) -> bool {

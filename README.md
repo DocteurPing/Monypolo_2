@@ -86,8 +86,13 @@ These are development builds, in which Escape opens an inspector that shows
 everything in the game. Add `--release` for the version that players get.
 
 ## How to play
-Enter a name, choose how many players you want (2 to 6), and join. The game
-starts as soon as enough players have joined with the same choice.
+Enter a name. Then there are two ways to play:
+- With anyone: choose how many players you want (2 to 6), and click "Join game".
+  The game starts as soon as enough players have joined with the same choice.
+- With friends: one of you clicks "Create private game" and tells the others the
+  code. They type it in the menu and click "Join". Once 2 to 6 players are there,
+  whoever is the host starts the game. If the host leaves before that, the player
+  who joined next becomes the host.
 
 | Key   | Action                                                  |
 |-------|---------------------------------------------------------|

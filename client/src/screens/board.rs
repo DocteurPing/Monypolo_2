@@ -3,9 +3,11 @@ use crate::game_state::{GameUi, GamesState};
 use crate::screens::GameStateEnum;
 use crate::tools::despawn_screen;
 use crate::ui::board_tile::{self, board_text, house_mesh, initial, TileEntity};
-use crate::ui::buttons::{self, spawn_button, ActionButton, ButtonKind, LeaveButton};
+use crate::ui::buttons::{
+    self, spawn_button, spawn_live_button, ActionButton, ButtonKind, LeaveButton,
+};
 use crate::ui::live::{LiveText, ShownWhen};
-use crate::ui::{event_log, scoreboard, theme, tile_card, toast, turn_panel};
+use crate::ui::{event_log, room_panel, scoreboard, theme, tile_card, toast, turn_panel};
 use bevy::prelude::*;
 use bevy::sprite_render::MeshMaterial2d;
 use shared::board::{Tile, HOTEL};
@@ -337,14 +339,26 @@ fn spawn_waiting_screen(commands: &mut Commands) {
             Name::new("WaitingScreen"),
         ))
         .with_children(|parent| {
+            room_panel::spawn_room_panel(parent);
             parent.spawn((
                 LiveText::new(waiting_text),
                 theme::heading_font(28.0),
                 TextColor(theme::COLOR_TEXT_PRIMARY),
+                ShownWhen::new(|state| state.room.is_none()),
             ));
-            let cancel = ActionButton::sending(ClientMessage::LeaveQueue);
+            // The others in a private game can go on without this player.
+            let label = LiveText::new(|state| {
+                let label = if state.room.is_some() {
+                    "Leave"
+                } else {
+                    "Cancel"
+                };
+                label.to_owned()
+            });
+            let cancel = ActionButton::sending(ClientMessage::StopWaiting);
             let size = Vec2::new(170.0, 48.0);
-            spawn_button(parent, "Cancel", ButtonKind::Secondary, size, cancel);
+            let kind = ButtonKind::Secondary;
+            spawn_live_button(parent, "Cancel", label, kind, size, cancel);
         });
 }
 

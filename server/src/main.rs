@@ -1,5 +1,6 @@
 mod client;
 mod communication;
+mod room;
 mod rules;
 mod server_state;
 mod session;

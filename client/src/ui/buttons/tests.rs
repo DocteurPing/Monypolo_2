@@ -80,5 +80,5 @@ fn waiting_for_players_can_be_cancelled() {
     assert!(client.shows("Waiting for other players... (1 of 2)"));
     assert!(!client.shows("Leave"));
     client.click("Cancel");
-    assert_eq!(client.sent(), [ClientMessage::LeaveQueue]);
+    assert_eq!(client.sent(), [ClientMessage::StopWaiting]);
 }

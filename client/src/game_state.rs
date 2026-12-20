@@ -12,7 +12,10 @@ use crate::ui::toast::{spawn_toast, ToastCount, ToastKind};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::sprite_render::ColorMaterial;
-use shared::protocol::{CardDeck, GameEvent, GameSnapshot, Phase, PlayerSnapshot, ServerMessage};
+use shared::protocol::{
+    CardDeck, GameEvent, GameSnapshot, Phase, PlayerSnapshot, Rejection, RoomSnapshot,
+    ServerMessage,
+};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -51,6 +54,13 @@ pub(crate) struct GamesState {
     pub(crate) is_offline: bool,
     /// How many players are waiting, and how many are needed.
     pub(crate) queue: Option<(usize, usize)>,
+    /// The private game that this player waits in.
+    pub(crate) room: Option<RoomSnapshot>,
+    /// The code of the private game that the player was in when the connection
+    /// was lost, to get back there.
+    pub(crate) lost_code: Option<String>,
+    /// Why the code that the player typed didn't work.
+    pub(crate) code_problem: Option<String>,
     pub(crate) game: Option<GameSnapshot>,
     pub(crate) turn_ends_at: Option<Instant>,
     /// How much time there was when the clock was last wound up.
@@ -210,14 +220,22 @@ fn handle_message(message: ServerMessage, state: &mut GamesState, ui: &mut GameU
             // A different id means that the server could not put us back where
             // we were before the connection was lost.
             if !state.id.is_nil() && state.id != player {
+                let lost_code = state.room.take().map(|room| room.code);
                 back_to_menu(state, ui);
+                state.lost_code = lost_code;
             }
             state.id = player;
         }
         ServerMessage::QueueStatus { waiting, players } => {
             state.queue = Some((waiting, players));
         }
-        ServerMessage::QueueLeft | ServerMessage::GameLeft => back_to_menu(state, ui),
+        ServerMessage::RoomStatus { room } => {
+            state.room = Some(room);
+            state.code_problem = None;
+            state.is_waiting = false;
+            ui.go_to(GameStateEnum::Game);
+        }
+        ServerMessage::WaitingStopped | ServerMessage::GameLeft => back_to_menu(state, ui),
         ServerMessage::GameJoined { state: game } => {
             clear_game(state, ui);
             ui.go_to(GameStateEnum::Game);
@@ -258,7 +276,14 @@ fn handle_message(message: ServerMessage, state: &mut GamesState, ui: &mut GameU
         ServerMessage::Rejected { reason } => {
             log::warn!("The server rejected a message: {reason:?}");
             state.is_waiting = false;
-            ui.toast(describe_rejection(reason), ToastKind::Warning);
+            let text = describe_rejection(reason);
+            match reason {
+                // These are shown next to the code.
+                Rejection::NoSuchRoom | Rejection::RoomFull | Rejection::RoomStarted => {
+                    state.code_problem = Some(text);
+                }
+                _ => ui.toast(text, ToastKind::Warning),
+            }
         }
     }
 }

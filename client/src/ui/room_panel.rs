@@ -10,7 +10,8 @@ use crate::ui::theme;
 use bevy::prelude::*;
 use shared::protocol::{RoomPlayer, PLAYERS_PER_GAME};
 
-const CONTENT_WIDTH: f32 = 300.0;
+/// Wide enough for the longest line above the players.
+const CONTENT_WIDTH: f32 = 350.0;
 const ROW_HEIGHT: f32 = 26.0;
 const BUTTON_SIZE: Vec2 = Vec2::new(CONTENT_WIDTH, 52.0);
 
@@ -70,9 +71,11 @@ pub(crate) fn spawn_room_panel(screen: &mut ChildSpawnerCommands) {
             // Either the button, or why it isn't there.
             panel
                 .spawn(Node {
+                    width: Val::Px(BUTTON_SIZE.x),
                     height: Val::Px(BUTTON_SIZE.y),
                     margin: UiRect::top(Val::Px(theme::SPACING_SM)),
                     align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
                     ..default()
                 })
                 .with_children(|slot| {
@@ -83,6 +86,7 @@ pub(crate) fn spawn_room_panel(screen: &mut ChildSpawnerCommands) {
                         LiveText::new(|state| status(state).unwrap_or_default()),
                         theme::body_font(16.0),
                         TextColor(theme::COLOR_TEXT_PRIMARY),
+                        TextLayout::justify(Justify::Center),
                         ShownWhen::new(|state| actions::start_room(state).is_none()),
                     ));
                 });

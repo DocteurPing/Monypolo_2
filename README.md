@@ -120,4 +120,24 @@ The rules are the usual ones:
   (up to 3) during your own turn.
 
 ## Development
-The messages they exchange are defined in `shared/src/protocol.rs`.
+The messages that client and server exchange are defined in
+`shared/src/protocol.rs`.
+
+Run the tests with:
+```bash
+cargo test --workspace
+```
+They need no window, and no server: where they play over the network, they start
+their own. `RANDOM_GAMES=5000` in front of it plays that many games to test the
+rules, instead of 100.
+
+Another test needs a graphics driver. It draws every screen, checks that
+everything can be seen, and saves the pictures in `target/pictures`:
+```bash
+cargo test -p client pictures -- --ignored
+```
+
+Every pull request is checked on Linux, Windows and macOS. This includes the
+formatting (`cargo fmt --all`), `cargo clippy`, that the tests still run at least
+95% of the code, and that the release builds start
+(`scripts/check-start.sh`). The pictures are at the bottom of the run's page.

@@ -137,7 +137,6 @@ everything can be seen, and saves the pictures in `target/pictures`:
 cargo test -p client pictures -- --ignored
 ```
 
-Every pull request is checked on Linux, Windows and macOS. This includes the
-formatting (`cargo fmt --all`), `cargo clippy`, that the tests still run at least
-95% of the code, and that the release builds start
-(`scripts/check-start.sh`). The pictures are at the bottom of the run's page.
+For every pull request, the tests run on Linux, Windows and macOS, and
+`cargo fmt --all --check` and `cargo clippy` must have nothing to complain about.
+The pictures are at the bottom of the run's page.

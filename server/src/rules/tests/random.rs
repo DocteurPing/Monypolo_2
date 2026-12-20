@@ -211,7 +211,7 @@ fn check(game: &Game, spectator: &Spectator) {
     assert!(game.is_over() || is_auction || !game.current().is_out);
 }
 
-/// How many random games to play. CI plays more of them.
+/// How many random games to play. More of them take longer, but find more.
 fn game_count() -> u64 {
     let count = std::env::var("RANDOM_GAMES");
     count.map_or(100, |count| {

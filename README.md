@@ -37,4 +37,17 @@ MONYPOLO_ADDRESS=0.0.0.0:8080 cargo run -p server
 MONYPOLO_ADDRESS=192.168.1.20:8080 cargo run -p client
 ```
 
+## How to play
+Enter a name, choose how many players you want (2 to 6), and join. The game
+starts as soon as enough players have joined with the same choice.
+
+| Key   | Action                          |
+|-------|---------------------------------|
+| Space | Roll the dice                   |
+| B     | Buy the property you landed on  |
+| N     | Don't buy it                    |
+
+Point at a tile to see its price, rent and owner.
+
+## Development
 The messages they exchange are defined in `shared/src/protocol.rs`.

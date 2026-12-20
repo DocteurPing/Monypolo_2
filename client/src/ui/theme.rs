@@ -2,39 +2,58 @@ use bevy::prelude::*;
 
 // Core palette
 pub const COLOR_BACKGROUND: Color = Color::srgb(0.09, 0.10, 0.13);
+// The empty middle of the board, where the current turn is shown.
+pub const COLOR_TABLE: Color = Color::srgb(0.12, 0.13, 0.17);
 pub const COLOR_PANEL: Color = Color::srgb(0.15, 0.16, 0.20);
 pub const COLOR_PANEL_BORDER: Color = Color::srgb(0.30, 0.32, 0.38);
 pub const COLOR_TEXT_PRIMARY: Color = Color::srgb(0.95, 0.95, 0.97);
 pub const COLOR_TEXT_SECONDARY: Color = Color::srgb(0.65, 0.67, 0.73);
 pub const COLOR_ACCENT: Color = Color::srgb(0.85, 0.65, 0.13);
 pub const COLOR_ACCENT_HOVER: Color = Color::srgb(0.95, 0.75, 0.25);
+pub const COLOR_ACCENT_PRESSED: Color = Color::srgb(0.72, 0.54, 0.09);
 
 // Semantic feedback colors
 pub const COLOR_SUCCESS: Color = Color::srgb(0.30, 0.75, 0.40);
-pub const COLOR_DANGER: Color = Color::srgb(0.85, 0.25, 0.25);
+pub const COLOR_DANGER: Color = Color::srgb(0.80, 0.20, 0.20);
 pub const COLOR_WARNING: Color = Color::srgb(0.90, 0.65, 0.15);
 pub const COLOR_INFO: Color = Color::srgb(0.40, 0.55, 0.80);
+// `COLOR_DANGER` is too dark to read as text on the background.
+pub const COLOR_DANGER_TEXT: Color = Color::srgb(0.97, 0.48, 0.45);
 
 // Board tile surfaces
 pub const COLOR_TILE_NEUTRAL: Color = Color::srgb(0.88, 0.86, 0.80);
 pub const COLOR_TILE_DARK: Color = Color::srgb(0.20, 0.21, 0.24);
+pub const COLOR_TILE_CHANCE: Color = Color::srgb(0.54, 0.34, 0.74);
+pub const COLOR_TILE_UTILITY: Color = Color::srgb(0.28, 0.62, 0.61);
 // Drawn at full tile size behind the (slightly inset) coloured face, so the
 // leftover rim reads as a grout line separating neighbouring tiles.
 pub const COLOR_TILE_GROUT: Color = Color::srgb(0.06, 0.07, 0.09);
 
-// Button interaction states
-pub const BUTTON_NORMAL: Color = COLOR_PANEL;
 pub const BUTTON_HOVERED: Color = Color::srgb(0.22, 0.23, 0.28);
-pub const BUTTON_PRESSED: Color = COLOR_ACCENT;
+pub const BUTTON_PRESSED: Color = Color::srgb(0.30, 0.32, 0.38);
+
+const INK_ON_LIGHT: Color = Color::srgb(0.11, 0.11, 0.13);
+
+/// Picks dark or light text depending on how bright the background is, so that
+/// it stays readable on pale yellow as well as on dark blue.
+pub fn ink_for(background: Color) -> Color {
+    let luminance = background.to_linear().luminance();
+    // Where dark and light text contrast equally with the background.
+    if luminance > 0.2 {
+        INK_ON_LIGHT
+    } else {
+        COLOR_TEXT_PRIMARY
+    }
+}
 
 // Distinct flat colors for player tokens, sized beyond the current
 // 2-player game so it isn't immediately limiting if that grows.
 pub const PLAYER_COLORS: [Color; 6] = [
-    Color::srgb(0.85, 0.25, 0.25), // red
+    Color::srgb(0.80, 0.20, 0.20), // red
     Color::srgb(0.25, 0.55, 0.90), // blue
     Color::srgb(0.30, 0.75, 0.40), // green
     Color::srgb(0.90, 0.65, 0.15), // amber
-    Color::srgb(0.60, 0.35, 0.85), // purple
+    Color::srgb(0.56, 0.31, 0.80), // purple
     Color::srgb(0.90, 0.45, 0.65), // pink
 ];
 
@@ -48,9 +67,9 @@ pub fn player_color(seat: usize) -> Color {
 pub const PROPERTY_GROUP_COLORS: [Color; 8] = [
     Color::srgb(0.35, 0.20, 0.13),
     Color::srgb(0.53, 0.80, 0.92),
-    Color::srgb(0.85, 0.30, 0.60),
+    Color::srgb(0.88, 0.36, 0.64),
     Color::srgb(0.90, 0.50, 0.15),
-    Color::srgb(0.85, 0.15, 0.15),
+    Color::srgb(0.83, 0.14, 0.14),
     Color::srgb(0.95, 0.85, 0.20),
     Color::srgb(0.20, 0.60, 0.30),
     Color::srgb(0.10, 0.25, 0.55),
@@ -163,30 +182,5 @@ pub fn panel_style() -> PanelStyle {
     }
 }
 
-// A standard clickable button shell, sized by the caller. Starts in the
-// `BUTTON_NORMAL` state; interaction-driven color changes are handled by
-// each screen's own button_system.
-#[derive(Bundle)]
-pub struct ButtonStyle {
-    pub button: Button,
-    pub node: Node,
-    pub border_color: BorderColor,
-    pub background: BackgroundColor,
-}
-
-pub fn button_bundle(width: f32, height: f32) -> ButtonStyle {
-    ButtonStyle {
-        button: Button,
-        node: Node {
-            width: Val::Px(width),
-            height: Val::Px(height),
-            border: UiRect::all(Val::Px(2.0)),
-            border_radius: BorderRadius::all(Val::Px(RADIUS_SM)),
-            justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        border_color: BorderColor::all(COLOR_PANEL_BORDER),
-        background: BackgroundColor(BUTTON_NORMAL),
-    }
-}
+#[cfg(test)]
+mod tests;

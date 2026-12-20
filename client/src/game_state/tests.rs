@@ -1,107 +1,12 @@
 use super::*;
-use crate::communication::{receive_messages, NetworkReceiver};
 use crate::screens::board::TokenMove;
-use crate::ui::scoreboard::scoreboard_system;
-use bevy::state::app::StatesPlugin;
-use shared::maps::map1::MAP1;
-use shared::protocol::PlayerSnapshot;
+use crate::test_client::Client;
+use shared::protocol::ClientMessage;
 
-/// The client without a window: messages go in, entities come out.
-struct Client {
-    app: App,
-    server: async_channel::Sender<NetworkEvent>,
-    me: Uuid,
-    other: Uuid,
-}
-
-impl Client {
-    fn new() -> Self {
-        let (server, receiver) = async_channel::unbounded();
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, StatesPlugin))
-            .init_state::<GameStateEnum>()
-            .init_resource::<GamesState>()
-            .init_resource::<ToastCount>()
-            .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<ColorMaterial>>()
-            .insert_resource(NetworkReceiver(receiver))
-            .add_systems(Update, (receive_messages, scoreboard_system).chain());
-        let mut client = Client {
-            app,
-            server,
-            me: Uuid::new_v4(),
-            other: Uuid::new_v4(),
-        };
-        client.welcome(client.me);
-        client
-    }
-
-    fn in_game() -> Self {
-        let mut client = Client::new();
-        let state = client.snapshot();
-        client.receive(ServerMessage::GameJoined { state });
-        client
-    }
-
-    fn network(&mut self, event: NetworkEvent) {
-        self.server.try_send(event).unwrap();
-        self.app.update();
-        self.app.update(); // Screen changes apply on the next frame.
-    }
-
-    fn receive(&mut self, message: ServerMessage) {
-        self.network(NetworkEvent::Received(message));
-    }
-
-    fn welcome(&mut self, player: Uuid) {
-        let token = Uuid::new_v4();
-        self.receive(ServerMessage::Welcome { player, token });
-    }
-
-    fn update(&mut self, change: impl FnOnce(&mut GameSnapshot)) {
-        let mut state = self.state().game.clone().unwrap();
-        change(&mut state);
-        let events = vec![];
-        self.receive(ServerMessage::GameUpdated { events, state });
-    }
-
-    fn snapshot(&self) -> GameSnapshot {
-        let player = |id, name: &str| PlayerSnapshot {
-            id,
-            name: name.to_owned(),
-            money: 1234,
-            position: 0,
-            jail_turns: 0,
-            is_out: false,
-            is_connected: true,
-        };
-        GameSnapshot {
-            players: vec![player(self.me, "Me"), player(self.other, "Other")],
-            board: MAP1.clone(),
-            current_player: self.me,
-            phase: Phase::AwaitingRoll,
-            time_left_ms: 60_000,
-        }
-    }
-
-    fn state(&self) -> &GamesState {
-        self.app.world().resource::<GamesState>()
-    }
-
-    fn screen(&self) -> GameStateEnum {
-        *self.app.world().resource::<State<GameStateEnum>>().get()
-    }
-
-    fn texts(&mut self) -> Vec<String> {
-        let mut texts = self.app.world_mut().query::<&Text>();
-        texts.iter(self.app.world()).map(|t| t.0.clone()).collect()
-    }
-
-    fn named(&mut self, name: &str) -> usize {
-        let mut names = self.app.world_mut().query::<&Name>();
-        let names = names.iter(self.app.world());
-        names.filter(|n| n.as_str().starts_with(name)).count()
-    }
+fn receive_event(client: &mut Client, event: GameEvent) {
+    let state = client.state().game.clone().unwrap();
+    let events = vec![event];
+    client.receive(ServerMessage::GameUpdated { events, state });
 }
 
 #[test]
@@ -110,20 +15,31 @@ fn the_game_is_shown_as_the_server_describes_it() {
     assert_eq!(client.screen(), GameStateEnum::Game);
     assert_eq!(client.named("Tile_"), 40);
     assert_eq!(client.named("Player_"), 2);
-    assert!(client.texts().contains(&"Me - $1234".to_owned()));
+    for text in ["Me", "Other", "$1234", "Your turn", "Roll (Space)"] {
+        assert!(client.shows(text), "{text}");
+    }
     assert!(client.state().can_roll());
 }
 
 #[test]
-fn only_players_who_moved_are_animated() {
+fn tokens_end_up_where_the_players_are() {
     let mut client = Client::in_game();
     client.update(|game| game.players[1].position = 7);
-    let mut moves = client.app.world_mut().query::<(&Name, &TokenMove)>();
-    let moved: Vec<_> = moves
-        .iter(client.app.world())
-        .map(|(name, _)| name.as_str())
-        .collect();
-    assert_eq!(moved, ["Player_1"]);
+    let moving = |client: &mut Client| {
+        let mut moves = client.app.world_mut().query::<&TokenMove>();
+        moves.iter(client.app.world()).count()
+    };
+    // The other token moves to the middle of the tile.
+    assert_eq!(moving(&mut client), 2);
+    client.wait(3.0);
+    assert_eq!(moving(&mut client), 0);
+    let spots = token_spots(&client.state().game.as_ref().unwrap().players);
+    for (token, spot) in client.state().entities.tokens.iter().zip(spots) {
+        let transform = client.app.world().get::<Transform>(*token).unwrap();
+        assert_eq!(transform.translation, spot);
+    }
+    client.update(|game| game.players[1].money = 1);
+    assert_eq!(moving(&mut client), 0);
 }
 
 #[test]
@@ -137,41 +53,33 @@ fn rolling_is_only_possible_when_the_server_waits_for_it() {
         game.current_player = other;
     });
     assert!(!client.state().can_roll());
+    assert!(client.shows("Other's turn"));
+    assert!(!client.shows("Roll (Space)"));
 }
 
 #[test]
-fn the_buy_prompt_follows_the_phase() {
+fn the_offer_to_buy_follows_the_phase() {
     let mut client = Client::in_game();
     let other = client.other;
     client.update(|game| {
         game.players[0].position = 39;
         game.phase = Phase::AwaitingBuyDecision;
     });
-    assert!(client.texts().contains(&"Boardwalk".to_owned()));
-    assert!(client.texts().contains(&"Price: $400".to_owned()));
+    assert!(client.shows("Buy Boardwalk?"));
+    assert!(client.shows("It costs $400. You have $1234."));
+    assert!(client.shows("Buy (B)"));
     // For example because the time ran out.
     client.update(|game| {
         game.phase = Phase::AwaitingRoll;
         game.current_player = other;
     });
-    assert!(!client.texts().contains(&"Boardwalk".to_owned()));
-    client.update(|game| game.phase = Phase::AwaitingBuyDecision);
-    assert_eq!(client.named("Buy"), 0, "someone else's decision");
-}
-
-#[test]
-fn a_rejected_answer_brings_the_buy_prompt_back() {
-    let mut client = Client::in_game();
+    assert!(!client.shows("Buy (B)"));
     client.update(|game| {
-        game.players[0].position = 39;
+        game.players[1].position = 39;
         game.phase = Phase::AwaitingBuyDecision;
     });
-    let mut state = client.app.world_mut().resource_mut::<GamesState>();
-    let prompt = state.entities.buy_prompt.take().unwrap();
-    client.app.world_mut().despawn(prompt);
-    let reason = Rejection::CannotAfford;
-    client.receive(ServerMessage::Rejected { reason });
-    assert_eq!(client.named("Buy"), 1);
+    assert!(client.shows("Thinking about buying Boardwalk"));
+    assert!(!client.shows("Buy (B)"), "someone else's decision");
 }
 
 #[test]
@@ -184,8 +92,14 @@ fn owner_markers_follow_the_owner() {
     });
     assert_eq!(client.named("OwnershipMarker"), 2);
     let marker = |client: &Client| client.state().entities.owner_markers[1].unwrap();
+    // The marker takes the place of the price.
+    let is_price_shown = |client: &Client, tile: usize| {
+        let price = client.state().entities.tiles[tile].price.unwrap();
+        client.app.world().get::<Visibility>(price) != Some(&Visibility::Hidden)
+    };
     let (owner, before) = marker(&client);
     assert_eq!(owner, me);
+    assert!(!is_price_shown(&client, 3));
     client.update(|game| {
         game.board[1].set_owner(Some(other));
         game.board[3].set_owner(None);
@@ -194,19 +108,46 @@ fn owner_markers_follow_the_owner() {
     let (owner, after) = marker(&client);
     assert_eq!(owner, other);
     assert_ne!(before, after);
+    assert!(!is_price_shown(&client, 1));
+    assert!(is_price_shown(&client, 3));
 }
 
 #[test]
 fn the_scoreboard_shows_who_is_in_jail_or_gone() {
     let mut client = Client::in_game();
+    assert!(client.shows("you"));
     client.update(|game| game.players[0].jail_turns = 3);
-    assert!(client.texts().contains(&"Me - $1234 (in jail)".to_owned()));
+    assert!(client.shows("in jail"));
     client.update(|game| game.players[0].jail_turns = 0);
-    assert!(client.texts().contains(&"Me - $1234".to_owned()));
+    assert!(!client.shows("in jail"));
     client.update(|game| game.players[1].is_connected = false);
-    assert!(client
-        .texts()
-        .contains(&"Other - $1234 (offline)".to_owned()));
+    assert!(client.shows("offline"));
+    client.update(|game| game.players[1].is_out = true);
+    assert!(client.shows("out"));
+}
+
+#[test]
+fn the_log_keeps_the_latest_events() {
+    let mut client = Client::in_game();
+    let player = client.other;
+    for amount in 0..=LOG_LINES as u32 {
+        receive_event(&mut client, GameEvent::TaxPaid { player, amount });
+    }
+    assert_eq!(client.state().log.len(), LOG_LINES);
+    assert!(!client.shows("Other paid $0 tax"));
+    assert!(client.shows("Other paid $1 tax"));
+    assert!(client.shows(&format!("Other paid ${LOG_LINES} tax")));
+}
+
+#[test]
+fn the_same_roll_twice_is_noticed() {
+    let mut client = Client::in_game();
+    let (player, dice) = (client.me, (2, 5));
+    for rolls in 1..=2 {
+        receive_event(&mut client, GameEvent::DiceRolled { player, dice });
+        assert_eq!(client.state().last_dice, Some(dice));
+        assert_eq!(client.state().rolls, rolls);
+    }
 }
 
 #[test]
@@ -217,18 +158,35 @@ fn a_rematch_replaces_the_finished_game() {
         game.board[1].set_owner(Some(winner));
         game.phase = Phase::Over { winner };
     });
-    assert!(client.texts().contains(&"Other wins!".to_owned()));
-    client.update(|_| {});
-    assert_eq!(client.named("Rematch"), 1, "a single panel");
+    assert!(client.shows("Other wins!"));
+    assert!(!client.shows("Leave"), "there is a button for the menu");
+    client.click("Rematch");
+    assert_eq!(client.sent(), [ClientMessage::Rematch]);
+    let (ready, players) = (1, 2);
+    client.receive(ServerMessage::RematchStatus { ready, players });
+    assert!(client.shows("1 of 2 players want a rematch"));
 
     let state = client.snapshot();
     client.receive(ServerMessage::GameJoined { state });
-    assert!(!client.texts().contains(&"Other wins!".to_owned()));
+    assert!(!client.shows("Other wins!"));
     assert_eq!(client.named("Tile_"), 40);
     assert_eq!(client.named("Player_"), 2);
     assert_eq!(client.named("OwnershipMarker"), 0);
-    assert_eq!(client.named("Scoreboard_"), 0);
     assert!(client.state().can_roll());
+}
+
+#[test]
+fn there_is_no_rematch_without_the_others() {
+    let mut client = Client::in_game();
+    let winner = client.me;
+    client.update(|game| game.phase = Phase::Over { winner });
+    assert!(client.shows("You win!"));
+    let (ready, players) = (0, 1);
+    client.receive(ServerMessage::RematchStatus { ready, players });
+    assert!(client.shows("The other players have left"));
+    assert!(!client.shows("Rematch"));
+    client.click("Menu");
+    assert_eq!(client.sent(), [ClientMessage::LeaveGame]);
 }
 
 #[test]
@@ -236,7 +194,7 @@ fn leaving_goes_back_to_an_empty_menu() {
     let mut client = Client::in_game();
     client.receive(ServerMessage::GameLeft);
     assert_eq!(client.screen(), GameStateEnum::Menu);
-    for name in ["Tile_", "Player_", "Scoreboard"] {
+    for name in ["Board", "Tile_", "Player_", "Scoreboard", "Hud"] {
         assert_eq!(client.named(name), 0);
     }
     assert!(client.state().game.is_none());
@@ -249,6 +207,7 @@ fn the_game_goes_on_after_reconnecting_to_it() {
     client.network(NetworkEvent::Disconnected);
     assert!(!client.state().can_roll());
     assert!(client.state().game.is_some());
+    assert!(client.shows("The connection was lost. Trying to get back..."));
     client.network(NetworkEvent::Connected);
     client.welcome(client.me);
     let state = client.snapshot();

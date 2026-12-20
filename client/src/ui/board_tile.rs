@@ -9,9 +9,17 @@ use shared::board::Tile;
 // How much the coloured face is inset inside its full-size footprint. The
 // gap left over reads as a grout line between neighbouring tiles.
 const TILE_INSET: f32 = 0.88;
-const LABEL_FONT_SIZE: f32 = 9.0;
-const PRICE_FONT_SIZE: f32 = 8.0;
-const INK_ON_LIGHT: Color = Color::srgb(0.11, 0.11, 0.13);
+const LABEL_FONT_SIZE: f32 = 11.0;
+const PRICE_FONT_SIZE: f32 = 10.0;
+// Labels that don't fit in this width are made smaller.
+const LABEL_WIDTH: f32 = 74.0;
+// Names with more characters are shortened.
+const LONGEST_NAME: usize = 10;
+// The width of a character, relative to the font size.
+const CHARACTER_WIDTH: f32 = 0.6;
+// Texts are drawn this much larger and scaled back down, so that they stay
+// sharp when a large window magnifies the board.
+const TEXT_SUPERSAMPLING: f32 = 3.0;
 
 /// Builds an isometric diamond (rhombus) `width` across and `height` tall,
 /// centred on its origin.
@@ -64,84 +72,78 @@ impl TileMeshes {
     }
 }
 
-struct TileVisual {
-    face_color: Color,
-    label: String,
-    price: Option<u32>,
+/// A tile on screen.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TileEntity {
+    pub(crate) root: Entity,
+    /// Tiles that can't be bought have none.
+    pub(crate) price: Option<Entity>,
 }
 
-fn short_name(name: &str) -> String {
-    name.split_whitespace().next().unwrap_or(name).to_owned()
-}
-
-/// Picks dark or light text depending on how bright the tile is, so labels
-/// stay readable on both the pale yellow and the dark blue property groups.
-fn ink_for(background: Color) -> Color {
-    let c = background.to_srgba();
-    let luminance = 0.2126 * c.red + 0.7152 * c.green + 0.0722 * c.blue;
-    if luminance > 0.55 {
-        INK_ON_LIGHT
-    } else {
-        theme::COLOR_TEXT_PRIMARY
-    }
-}
-
-fn tile_visual(index: usize, tile: &Tile) -> TileVisual {
+/// The full name of a tile.
+pub(crate) fn tile_name(tile: &Tile) -> &str {
     match tile {
-        Tile::Go { .. } => TileVisual {
-            face_color: theme::COLOR_SUCCESS,
-            label: "GO".to_owned(),
-            price: None,
-        },
-        Tile::Jail => TileVisual {
-            face_color: theme::COLOR_INFO,
-            label: "JAIL".to_owned(),
-            price: None,
-        },
-        Tile::GoToJail => TileVisual {
-            face_color: theme::COLOR_DANGER,
-            label: "GO TO JAIL".to_owned(),
-            price: None,
-        },
-        Tile::FreeParking => TileVisual {
-            face_color: theme::COLOR_WARNING,
-            label: "FREE".to_owned(),
-            price: None,
-        },
-        Tile::Chance(_) => TileVisual {
-            face_color: Color::srgb(0.55, 0.35, 0.75),
-            label: "?".to_owned(),
-            price: None,
-        },
-        Tile::Tax { price } | Tile::LuxuryTax { price } => TileVisual {
-            face_color: theme::COLOR_WARNING,
-            label: "TAX".to_owned(),
-            price: Some(*price),
-        },
-        Tile::Railroad { cost, .. } => TileVisual {
-            face_color: theme::COLOR_TILE_DARK,
-            label: "RAIL".to_owned(),
-            price: Some(*cost),
-        },
-        Tile::Utility { cost, .. } => TileVisual {
-            face_color: Color::srgb(0.25, 0.55, 0.55),
-            label: "UTIL".to_owned(),
-            price: Some(*cost),
-        },
-        // Properties are drawn in their Monopoly colour group, which makes
-        // sets recognisable at a glance without needing a separate band.
-        Tile::Property { name, costs, .. } => TileVisual {
-            face_color: theme::property_group_color(index).unwrap_or(theme::COLOR_TILE_NEUTRAL),
-            label: short_name(name),
-            price: Some(costs[0]),
-        },
+        Tile::Property { name, .. } | Tile::Chance(name) => name,
+        Tile::Railroad { .. } => "Railroad",
+        Tile::Utility { .. } => "Utility",
+        Tile::Tax { .. } => "Tax",
+        Tile::LuxuryTax { .. } => "Luxury Tax",
+        Tile::Go { .. } => "GO",
+        Tile::Jail => "Jail",
+        Tile::GoToJail => "Go to Jail",
+        Tile::FreeParking => "Free Parking",
     }
+}
+
+/// A name that is short enough to write on a tile.
+fn short_name(tile: &Tile) -> String {
+    let name = tile_name(tile);
+    if name.len() <= LONGEST_NAME {
+        return name.to_owned();
+    }
+    let name = [" Avenue", " Place", " Gardens"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(name);
+    name.replace("North ", "N. ").replace("Community ", "")
+}
+
+/// Properties have the color of their group, which makes sets recognisable at
+/// a glance.
+pub(crate) fn tile_color(index: usize, tile: &Tile) -> Color {
+    match tile {
+        Tile::Go { .. } => theme::COLOR_SUCCESS,
+        Tile::Jail => theme::COLOR_INFO,
+        Tile::GoToJail => theme::COLOR_DANGER,
+        Tile::FreeParking | Tile::Tax { .. } | Tile::LuxuryTax { .. } => theme::COLOR_WARNING,
+        Tile::Chance(_) => theme::COLOR_TILE_CHANCE,
+        Tile::Railroad { .. } => theme::COLOR_TILE_DARK,
+        Tile::Utility { .. } => theme::COLOR_TILE_UTILITY,
+        Tile::Property { .. } => {
+            theme::property_group_color(index).unwrap_or(theme::COLOR_TILE_NEUTRAL)
+        }
+    }
+}
+
+/// The letter that stands for a player on tokens and owned tiles.
+pub(crate) fn initial(name: &str) -> String {
+    let first = name.chars().next();
+    first.map_or_else(String::new, |c| c.to_uppercase().to_string())
+}
+
+/// A text on the board.
+pub(crate) fn board_text(text: String, size: f32, color: Color, position: Vec3) -> impl Bundle {
+    (
+        Text2d::new(text),
+        TextFont::from_font_size(size * TEXT_SUPERSAMPLING),
+        TextColor(color),
+        Transform::from_translation(position).with_scale(Vec3::splat(1.0 / TEXT_SUPERSAMPLING)),
+    )
 }
 
 /// Spawns one isometric board tile: a dark full-size diamond acting as the
-/// grout line, with the coloured face and its labels as children. Returns the
-/// outer entity, so scaling it (the landing pulse) or adding an ownership
-/// marker affects the whole tile.
+/// grout line, with the coloured face and its labels as children. Scaling the
+/// root (the landing pulse) affects the whole tile.
 pub(crate) fn spawn_tile(
     commands: &mut Commands,
     tile_meshes: &TileMeshes,
@@ -149,44 +151,54 @@ pub(crate) fn spawn_tile(
     index: usize,
     tile: &Tile,
     translation: Vec3,
-) -> Entity {
-    let visual = tile_visual(index, tile);
-    let ink = ink_for(visual.face_color);
-
-    commands
+    board: Entity,
+) -> TileEntity {
+    let color = tile_color(index, tile);
+    let ink = theme::ink_for(color);
+    let root = commands
         .spawn((
             Mesh2d(tile_meshes.outer.clone()),
             MeshMaterial2d(materials.add(theme::COLOR_TILE_GROUT)),
             Transform::from_translation(translation),
             Name::new(format!("Tile_{index}")),
+            ChildOf(board),
         ))
-        .with_children(|parent| {
-            parent.spawn((
-                Mesh2d(tile_meshes.face.clone()),
-                MeshMaterial2d(materials.add(visual.face_color)),
-                Transform::from_xyz(0.0, 0.0, 0.1),
-            ));
+        .id();
+    commands.spawn((
+        Mesh2d(tile_meshes.face.clone()),
+        MeshMaterial2d(materials.add(color)),
+        Transform::from_xyz(0.0, 0.0, 0.1),
+        ChildOf(root),
+    ));
 
-            let label_y = if visual.price.is_some() {
-                TILE_HEIGHT / 9.0
-            } else {
-                0.0
-            };
-            parent.spawn((
-                Text2d::new(visual.label),
-                TextFont::from_font_size(LABEL_FONT_SIZE),
-                TextColor(ink),
-                Transform::from_xyz(0.0, label_y, 0.2),
-            ));
-
-            if let Some(price) = visual.price {
-                parent.spawn((
-                    Text2d::new(format!("${price}")),
-                    TextFont::from_font_size(PRICE_FONT_SIZE),
-                    TextColor(ink),
-                    Transform::from_xyz(0.0, -TILE_HEIGHT / 6.0, 0.2),
-                ));
-            }
-        })
-        .id()
+    // What can be paid for, or has to be paid.
+    let price = match tile {
+        Tile::Tax { price } | Tile::LuxuryTax { price } => Some(*price),
+        tile => tile.price(),
+    };
+    let label = short_name(tile);
+    let fitting_size = LABEL_WIDTH / (label.chars().count() as f32 * CHARACTER_WIDTH);
+    let label_y = if price.is_some() { 3.0 } else { 0.0 };
+    commands.spawn((
+        board_text(
+            label,
+            fitting_size.min(LABEL_FONT_SIZE),
+            ink,
+            Vec3::new(0.0, label_y, 0.2),
+        ),
+        ChildOf(root),
+    ));
+    let price = price.map(|price| {
+        let position = Vec3::new(0.0, -10.0, 0.2);
+        commands
+            .spawn((
+                board_text(format!("${price}"), PRICE_FONT_SIZE, ink, position),
+                ChildOf(root),
+            ))
+            .id()
+    });
+    TileEntity { root, price }
 }
+
+#[cfg(test)]
+mod tests;

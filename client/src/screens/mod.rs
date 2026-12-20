@@ -1,6 +1,5 @@
-use crate::screens;
-use crate::screens::board::TILE_HEIGHT;
-use bevy::prelude::{Camera2d, Commands, States, Transform};
+use bevy::camera::ScalingMode;
+use bevy::prelude::*;
 
 pub mod board;
 pub mod menu;
@@ -13,13 +12,17 @@ pub(crate) enum GameStateEnum {
     Game,
 }
 
+/// Shows the whole board, whatever the size of the window.
 pub(crate) fn add_camera(mut commands: Commands) {
     commands.spawn((
         Camera2d,
-        Transform::from_xyz(
-            0.0,
-            -TILE_HEIGHT * ((screens::board::GRID_SIZE as f32 / 3.0).round() + 1.0),
-            100.0,
-        ),
+        Projection::Orthographic(OrthographicProjection {
+            scaling_mode: ScalingMode::AutoMin {
+                min_width: board::VIEW_SIZE.x,
+                min_height: board::VIEW_SIZE.y,
+            },
+            ..OrthographicProjection::default_2d()
+        }),
+        Transform::from_translation(board::VIEW_CENTER.extend(100.0)),
     ));
 }

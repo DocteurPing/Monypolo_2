@@ -25,6 +25,7 @@ fn texts_on_panels_are_readable() {
         for text in [
             COLOR_TEXT_PRIMARY,
             COLOR_TEXT_SECONDARY,
+            COLOR_ACCENT,
             COLOR_DANGER_TEXT,
             COLOR_SUCCESS,
             COLOR_WARNING,

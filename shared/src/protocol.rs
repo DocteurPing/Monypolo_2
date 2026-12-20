@@ -13,11 +13,14 @@ use std::ops::RangeInclusive;
 use uuid::Uuid;
 
 /// Raise this whenever a change here breaks older clients or servers.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 pub const PLAYERS_PER_GAME: RangeInclusive<usize> = 2..=6;
 
 pub const MAX_NAME_LENGTH: usize = 20;
+
+/// How many letters and digits the code of a private game has.
+pub const ROOM_CODE_LENGTH: usize = 5;
 
 /// What it costs to leave jail early.
 pub const JAIL_FINE: u32 = 50;
@@ -40,6 +43,14 @@ pub fn clean_name(name: &str) -> Option<&str> {
         && name.chars().count() <= MAX_NAME_LENGTH
         && !name.chars().any(char::is_control);
     is_valid.then_some(name)
+}
+
+/// The code of a private game as the server writes it, or `None` if it can't be
+/// one. People may type it in lower case.
+pub fn clean_code(code: &str) -> Option<String> {
+    let code = code.trim();
+    let has_length = code.chars().count() == ROOM_CODE_LENGTH;
+    has_length.then(|| code.to_ascii_uppercase())
 }
 
 /// Turns a message into the line that is sent over the network.
@@ -65,11 +76,21 @@ pub enum ClientMessage {
         /// into a running game after losing the connection.
         token: Option<Uuid>,
     },
-    /// Waits for a game with this many players in total.
+    /// Waits for a game with this many players in total, whoever they are.
     JoinQueue {
         players: usize,
     },
-    LeaveQueue,
+    /// Opens a private game. Others can join it with its code.
+    CreateRoom,
+    /// Joins a private game that has not started yet. See [`clean_code`].
+    JoinRoom {
+        code: String,
+    },
+    /// Starts the private game, with everyone who has joined it. Only the host
+    /// can do this.
+    StartRoom,
+    /// Stops waiting, in the queue or for a private game to start.
+    StopWaiting,
     Roll,
     /// Buys the tile that was just offered.
     Buy,
@@ -128,8 +149,11 @@ pub enum ServerMessage {
     Welcome { player: Uuid, token: Uuid },
     /// Sent to everyone in a queue whenever it changes.
     QueueStatus { waiting: usize, players: usize },
-    /// Answers `LeaveQueue`, unless the game has already started.
-    QueueLeft,
+    /// Sent to everyone in a private game whenever someone comes or leaves,
+    /// until it starts.
+    RoomStatus { room: RoomSnapshot },
+    /// Answers `StopWaiting`, unless the game has already started.
+    WaitingStopped,
     /// The player is now in this game: it started, or they reconnected to it.
     GameJoined { state: GameSnapshot },
     /// What just happened, oldest first, and how the game stands after it.
@@ -159,7 +183,20 @@ pub enum Rejection {
     /// See [`PLAYERS_PER_GAME`].
     InvalidPlayerCount,
     AlreadyInQueue,
+    /// The player is waiting in a private game.
+    AlreadyInRoom,
     AlreadyInGame,
+    /// No private game has this code.
+    NoSuchRoom,
+    /// There are as many players as [`PLAYERS_PER_GAME`] allows.
+    RoomFull,
+    /// The private game is being played, so nobody can join any more.
+    RoomStarted,
+    NotInRoom,
+    /// Only the host can start a private game.
+    NotHost,
+    /// See [`PLAYERS_PER_GAME`].
+    NotEnoughPlayers,
     NotInGame,
     NotYourTurn,
     /// The game is waiting for something else.
@@ -192,6 +229,28 @@ pub enum Rejection {
     TooManyTrades,
     /// The trade was withdrawn, replaced, or is meant for someone else.
     NoSuchTrade,
+}
+
+/// A private game that has not started yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomSnapshot {
+    /// What others have to type to join.
+    pub code: String,
+    /// In the order they came. The first one is the host.
+    pub players: Vec<RoomPlayer>,
+}
+
+impl RoomSnapshot {
+    /// Who can start the game. If they leave, it is whoever came next.
+    pub fn host(&self) -> Option<&RoomPlayer> {
+        self.players.first()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomPlayer {
+    pub id: Uuid,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -514,6 +573,39 @@ mod tests {
         let line = encode(&message);
         assert_eq!(line.matches('\n').count(), 1, "one message, one line");
         assert_eq!(decode::<ServerMessage>(&line).unwrap(), message);
+    }
+
+    #[test]
+    fn private_games_have_readable_messages_too() {
+        assert_eq!(
+            encode(&ClientMessage::CreateRoom),
+            "{\"type\":\"create_room\"}\n"
+        );
+        let code = "K7QMX".to_owned();
+        assert_eq!(
+            encode(&ClientMessage::JoinRoom { code: code.clone() }),
+            "{\"type\":\"join_room\",\"code\":\"K7QMX\"}\n"
+        );
+        let player = |name: &str| RoomPlayer {
+            id: Uuid::new_v4(),
+            name: name.to_owned(),
+        };
+        let players = vec![player("Zoë"), player("Bob")];
+        let room = RoomSnapshot { code, players };
+        assert_eq!(room.host(), Some(&room.players[0]));
+        let message = ServerMessage::RoomStatus { room };
+        assert_eq!(decode::<ServerMessage>(&encode(&message)).unwrap(), message);
+    }
+
+    #[test]
+    fn codes_can_be_typed_in_lower_case() {
+        for code in ["K7QMX", "k7qmx", " K7qMx "] {
+            assert_eq!(clean_code(code).as_deref(), Some("K7QMX"), "{code:?}");
+        }
+        // As long as allowed when counted in bytes, but not in letters.
+        for code in ["", "K7QM", "K7QMXX", "K7 QMX", "éé7"] {
+            assert_eq!(clean_code(code), None, "{code:?}");
+        }
     }
 
     #[test]

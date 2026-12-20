@@ -6,7 +6,7 @@ use crate::ui::toast::ToastKind;
 use shared::board::HOTEL;
 use shared::protocol::{
     GameEvent, GameSnapshot, Rejection, Trade, TradeItems, MAX_NAME_LENGTH, MIN_RAISE,
-    TRADES_PER_TURN,
+    PLAYERS_PER_GAME, TRADES_PER_TURN,
 };
 use uuid::Uuid;
 
@@ -219,7 +219,18 @@ pub(crate) fn describe_rejection(reason: Rejection) -> String {
             return format!("Please enter a name of 1 to {MAX_NAME_LENGTH} characters")
         }
         Rejection::AlreadyInQueue => "You are already waiting for a game",
+        Rejection::AlreadyInRoom => "You are already in a private game",
         Rejection::AlreadyInGame => "You are already in a game",
+        Rejection::NoSuchRoom => "There is no game with this code",
+        Rejection::RoomFull => {
+            return format!("This game is full ({} players)", PLAYERS_PER_GAME.end())
+        }
+        Rejection::RoomStarted => "This game has already started",
+        Rejection::NotInRoom => "You are not in a private game any more",
+        Rejection::NotHost => "Only the host can start the game",
+        Rejection::NotEnoughPlayers => {
+            return format!("It takes at least {} players", PLAYERS_PER_GAME.start())
+        }
         Rejection::NotInGame => "You are not in a game any more",
         Rejection::NotYourTurn => "It is not your turn",
         Rejection::NotNow => "You can't do that right now",

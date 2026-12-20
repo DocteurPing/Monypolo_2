@@ -101,7 +101,7 @@ async fn a_server_message_can_arrive_in_pieces() {
     let (events, sender) = start_network(listener.local_addr().unwrap().to_string());
     let mut server = Connection::accept(&listener).await;
     next(&events).await;
-    let line = encode(&ServerMessage::QueueLeft);
+    let line = encode(&ServerMessage::WaitingStopped);
     let (start, end) = line.split_at(10);
     server.writer.write_all(start.as_bytes()).await.unwrap();
     for _ in 0..3 {
@@ -111,6 +111,6 @@ async fn a_server_message_can_arrive_in_pieces() {
     server.writer.write_all(end.as_bytes()).await.unwrap();
     assert!(matches!(
         next(&events).await,
-        NetworkEvent::Received(message) if *message == ServerMessage::QueueLeft
+        NetworkEvent::Received(message) if *message == ServerMessage::WaitingStopped
     ));
 }

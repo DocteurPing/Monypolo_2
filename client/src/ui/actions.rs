@@ -8,7 +8,10 @@ use crate::game_state::{Center, GamesState};
 use crate::trade_draft::{Side, TradeDraft};
 use shared::board::Tile;
 use shared::estate;
-use shared::protocol::{ClientMessage, GameSnapshot, Phase, Rejection, JAIL_FINE, MIN_RAISE};
+use shared::protocol::{
+    ClientMessage, GameSnapshot, Phase, Rejection, RoomSnapshot, JAIL_FINE, MIN_RAISE,
+    PLAYERS_PER_GAME,
+};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -30,7 +33,7 @@ pub(crate) fn act(action: Action, state: &mut GamesState, sender: &MessageSender
             // the only ones that the server doesn't answer with a new state.
             state.is_waiting |= !matches!(
                 message,
-                ClientMessage::Rematch | ClientMessage::LeaveQueue | ClientMessage::LeaveGame
+                ClientMessage::Rematch | ClientMessage::StopWaiting | ClientMessage::LeaveGame
             );
             sender.send(message);
         }
@@ -58,6 +61,22 @@ pub(crate) fn act(action: Action, state: &mut GamesState, sender: &MessageSender
             }
         }
     }
+}
+
+/// Whether this player is the one who can start the private game.
+pub(crate) fn is_host(state: &GamesState, room: &RoomSnapshot) -> bool {
+    room.host().is_some_and(|host| host.id == state.id)
+}
+
+/// Starts the private game with everyone who is there.
+pub(crate) fn start_room(state: &GamesState) -> Option<Action> {
+    let room = state.room.as_ref()?;
+    let is_ready = !state.is_waiting && !state.is_offline;
+    let has_enough = PLAYERS_PER_GAME.contains(&room.players.len());
+    when(
+        is_ready && has_enough && is_host(state, room),
+        ClientMessage::StartRoom,
+    )
 }
 
 /// The next player after this one that it is possible to trade with.

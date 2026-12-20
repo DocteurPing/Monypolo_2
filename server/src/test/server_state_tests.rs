@@ -46,7 +46,7 @@ impl World {
         self.state.connection_lost(&player.client.outbox, self.now);
     }
 
-    fn wait(&mut self, time: Duration) {
+    pub(super) fn wait(&mut self, time: Duration) {
         self.now += time;
         self.state.tick(self.now);
     }

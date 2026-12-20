@@ -256,5 +256,6 @@ fn random_games_never_break_and_can_be_followed_from_their_events() {
         }
         finished += usize::from(game.is_over());
     }
-    assert!(finished > 75, "only {finished} games reached an end");
+    let most = game_count() as usize * 3 / 4;
+    assert!(finished > most, "only {finished} games reached an end");
 }

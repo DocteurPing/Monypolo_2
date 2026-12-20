@@ -2,6 +2,7 @@ pub(crate) mod actions;
 pub(crate) mod board_tile;
 pub(crate) mod buttons;
 pub(crate) mod event_log;
+pub(crate) mod fonts;
 pub(crate) mod live;
 pub(crate) mod scoreboard;
 pub(crate) mod theme;

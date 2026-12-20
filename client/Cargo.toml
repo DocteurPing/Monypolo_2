@@ -14,3 +14,7 @@ async-channel = "2.3.1"
 bevy-inspector-egui = "0.37.0"
 bevy_simple_text_input = "0.15.0"
 log = "0.4.27"
+
+[lints.cargo]
+# Release builds leave out the inspector, the only user of bevy-inspector-egui.
+unused_dependencies = "allow"

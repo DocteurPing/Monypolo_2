@@ -541,6 +541,7 @@ fn a_trade_leaves_enough_time_to_answer() {
 /// Two players whose game ended with a bankruptcy, so that both are still here.
 fn finished_game(world: &World) -> [Player; 2] {
     let [mut rich, mut poor] = world.start_game();
+    #[cfg(debug_assertions)] // Only makes it faster. Release builds don't have it.
     world.send(&rich, ClientMessage::DebugTakeAllProperties);
     for _ in 0..10_000 {
         world.state.make_broke(poor.client.id, world.now);

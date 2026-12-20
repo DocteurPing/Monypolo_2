@@ -1,19 +1,36 @@
-use crate::server_state::{Client, ServerState};
-use crate::wire;
-use shared::action::PlayerAction;
+use crate::client::{Client, Outbox};
+use crate::server_state::ServerState;
+use shared::protocol::{
+    clean_name, decode, ClientMessage, Rejection, ServerMessage, PROTOCOL_VERSION,
+};
+use std::io;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, Lines};
+use std::time::{Duration, Instant};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use uuid::Uuid;
 
-/// Accepts players forever.
+/// Longest line a client can send. Real messages are much shorter.
+const MAX_LINE_BYTES: u64 = 1024;
+
+/// How often the time limits are checked.
+const TICK: Duration = Duration::from_millis(250);
+
+/// Runs the server forever.
 pub(crate) async fn serve(listener: TcpListener, state: Arc<ServerState>) {
+    tokio::join!(
+        accept_players(listener, &state),
+        enforce_time_limits(&state)
+    );
+}
+
+async fn accept_players(listener: TcpListener, state: &Arc<ServerState>) {
     loop {
         match listener.accept().await {
             Ok((socket, _)) => {
-                tokio::spawn(handle_connection(socket, Arc::clone(&state)));
+                tokio::spawn(handle_connection(socket, Arc::clone(state)));
             }
             Err(e) => {
                 // For example out of file descriptors: wait for some to free up.
@@ -24,93 +41,109 @@ pub(crate) async fn serve(listener: TcpListener, state: Arc<ServerState>) {
     }
 }
 
-/// Serves one player from their first message until the connection ends.
+async fn enforce_time_limits(state: &ServerState) {
+    let mut ticks = tokio::time::interval(TICK);
+    loop {
+        ticks.tick().await;
+        state.tick(Instant::now());
+    }
+}
+
+/// Serves one client until the connection ends.
 pub(crate) async fn handle_connection<S>(socket: S, state: Arc<ServerState>)
 where
     S: AsyncRead + AsyncWrite,
 {
     let (reader, writer) = tokio::io::split(socket);
-    let mut lines = BufReader::new(reader).lines();
-    let Some(name) = read_name(&mut lines).await else {
-        return;
-    };
-
-    // `client` is kept here so that its outbox, and with it the connection,
-    // stays open after its game is over.
-    let (client, messages) = Client::new(name);
-    client.send(wire::identify(client.id));
-    state.join(client.clone());
+    let (outbox, lines) = Outbox::new();
 
     // Reading and writing run side by side, and neither is restarted when the
     // other makes progress: restarting a read would lose half-received lines.
     tokio::select! {
-        () = read_actions(&mut lines, &state, client.id) => {}
-        () = write_messages(messages, writer) => {}
-        () = client.fell_behind() => log::warn!("Player {} reads too slowly", client.id),
-    }
-    state.disconnect(client.id);
-}
-
-/// Reads the player's name from the identify message that opens a connection.
-async fn read_name<R>(lines: &mut Lines<R>) -> Option<String>
-where
-    R: AsyncBufReadExt + Unpin,
-{
-    let line = match lines.next_line().await {
-        Ok(Some(line)) => line,
-        Ok(None) => {
-            log::debug!("Player disconnected before identifying");
-            return None;
-        }
-        Err(e) => {
-            log::error!("Error reading identify message: {e}");
-            return None;
-        }
-    };
-    match serde_json::from_str::<PlayerAction>(&line) {
-        Ok(PlayerAction {
-            data: Some(name), ..
-        }) => Some(name),
-        Ok(_) => {
-            log::error!("Player did not provide a name in identify message");
-            None
-        }
-        Err(e) => {
-            log::error!("Invalid identify message ({e}): {line}");
-            None
-        }
-    }
-}
-
-/// Applies the player's messages until they disconnect.
-async fn read_actions<R>(lines: &mut Lines<R>, state: &ServerState, player: Uuid)
-where
-    R: AsyncBufReadExt + Unpin,
-{
-    loop {
-        match lines.next_line().await {
-            Ok(Some(line)) => match serde_json::from_str::<PlayerAction>(&line) {
-                Ok(action) => state.handle_action(player, &action.action_type),
-                Err(e) => log::warn!("Player {player} sent an invalid message ({e}): {line}"),
-            },
-            Ok(None) => return,
-            Err(e) => {
-                log::error!("Error reading from player {player}: {e}");
-                return;
+        result = read_messages(BufReader::new(reader), &outbox, &state) => {
+            if let Err(e) = result {
+                log::error!("Error reading from a client: {e}");
             }
         }
+        result = write_lines(lines, writer) => {
+            if let Err(e) = result {
+                log::error!("Error writing to a client: {e}");
+            }
+        }
+        () = outbox.closed() => {}
     }
+    state.connection_lost(&outbox, Instant::now());
 }
 
-/// Writes queued messages to the player until the connection breaks.
-async fn write_messages<W>(mut messages: mpsc::Receiver<String>, mut writer: W)
+/// Handles everything a client sends, until it disconnects.
+async fn read_messages<R>(mut reader: R, outbox: &Outbox, state: &ServerState) -> io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut client: Option<Client> = None;
+    while let Some(line) = read_line(&mut reader).await? {
+        let message = match decode::<ClientMessage>(&line) {
+            Ok(message) => message,
+            Err(e) => {
+                log::warn!("Received an invalid message ({e}): {line:?}");
+                let reason = Rejection::Malformed;
+                outbox.send(&ServerMessage::Rejected { reason });
+                continue;
+            }
+        };
+        match &client {
+            Some(client) => state.handle(client, message, Instant::now()),
+            None => match identify(message, outbox, state) {
+                Ok(identified) => client = Some(identified),
+                Err(reason) => outbox.send(&ServerMessage::Rejected { reason }),
+            },
+        }
+    }
+    Ok(())
+}
+
+/// Checks a client's first message. They can try again if it is rejected.
+fn identify(
+    message: ClientMessage,
+    outbox: &Outbox,
+    state: &ServerState,
+) -> Result<Client, Rejection> {
+    let ClientMessage::Hello {
+        protocol,
+        name,
+        token,
+    } = message
+    else {
+        return Err(Rejection::HelloExpected);
+    };
+    if protocol != PROTOCOL_VERSION {
+        return Err(Rejection::IncompatibleVersion);
+    }
+    let name = clean_name(&name).ok_or(Rejection::InvalidName)?;
+    Ok(state.hello(name, token, outbox.clone(), Instant::now()))
+}
+
+/// The next line, or `None` at the end of the stream.
+async fn read_line<R>(reader: &mut R) -> io::Result<Option<String>>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let mut line = String::new();
+    let length = reader.take(MAX_LINE_BYTES).read_line(&mut line).await?;
+    if length as u64 == MAX_LINE_BYTES && !line.ends_with('\n') {
+        let error = "the client sent a line that is too long";
+        return Err(io::Error::new(io::ErrorKind::InvalidData, error));
+    }
+    Ok((length > 0).then_some(line))
+}
+
+/// Writes queued lines to the client until the connection breaks.
+async fn write_lines<W>(mut lines: mpsc::Receiver<String>, mut writer: W) -> io::Result<()>
 where
     W: AsyncWrite + Unpin,
 {
-    while let Some(message) = messages.recv().await {
-        if let Err(e) = writer.write_all(message.as_bytes()).await {
-            log::error!("Error writing to a player: {e}");
-            return;
-        }
+    while let Some(line) = lines.recv().await {
+        writer.write_all(line.as_bytes()).await?;
     }
+    Ok(())
 }

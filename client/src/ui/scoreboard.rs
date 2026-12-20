@@ -1,18 +1,12 @@
 use crate::game_state::GamesState;
 use crate::screens::board::OnGameScreen;
-use crate::screens::GameStateEnum;
 use crate::ui::theme;
 use bevy::prelude::*;
+use shared::protocol::{Phase, PlayerSnapshot};
+use std::time::Instant;
 use uuid::Uuid;
 
 const TRANSPARENT: Color = Color::srgba(0.0, 0.0, 0.0, 0.0);
-
-/// HUD elements that may be spawned while the player is still on the menu
-/// (the scoreboard is built when `GameStart` arrives, which can land before
-/// the player has clicked "Join Game") and so need hiding until the game
-/// screen is actually showing.
-#[derive(Component)]
-pub(crate) struct GameHud;
 
 #[derive(Component)]
 pub(crate) struct ScoreboardRow(pub(crate) Uuid);
@@ -59,12 +53,8 @@ pub(crate) fn spawn_hud(commands: &mut Commands) {
     ));
 }
 
-/// Spawns the full multi-player scoreboard panel. Called once the player
-/// list is known (on `Action::GameStart`, alongside `spawn_players`).
-pub(crate) fn spawn_player_panel(commands: &mut Commands, state: &GamesState) {
-    let mut player_ids: Vec<Uuid> = state.players.keys().copied().collect();
-    player_ids.sort();
-
+/// Spawns the full multi-player scoreboard panel, with players in turn order.
+pub(crate) fn spawn_player_panel(commands: &mut Commands, players: &[PlayerSnapshot]) -> Entity {
     commands
         .spawn((
             Node {
@@ -79,14 +69,12 @@ pub(crate) fn spawn_player_panel(commands: &mut Commands, state: &GamesState) {
                 ..default()
             },
             theme::panel_style(),
-            GameHud,
             OnGameScreen,
             Name::new("Scoreboard"),
         ))
         .with_children(|parent| {
-            for id in player_ids {
-                let player = &state.players[&id];
-                let color = theme::PLAYER_COLORS[player.player_number % theme::PLAYER_COLORS.len()];
+            for (seat, player) in players.iter().enumerate() {
+                let (id, color) = (player.id, theme::player_color(seat));
                 parent
                     .spawn((
                         Node {
@@ -113,49 +101,49 @@ pub(crate) fn spawn_player_panel(commands: &mut Commands, state: &GamesState) {
                             BackgroundColor(color),
                         ));
                         row.spawn((
-                            Text::new(format!("{} - ${}", player.name, player.money)),
+                            Text::new(player_label(player)),
                             theme::body_font(16.0),
                             TextColor(theme::COLOR_TEXT_PRIMARY),
                             ScoreboardRowText,
                         ));
                     });
             }
-        });
+        })
+        .id()
 }
 
-/// Keeps `GameHud` elements hidden until the game screen is actually showing.
-pub(crate) fn hud_visibility_system(
-    state: Res<State<GameStateEnum>>,
-    mut huds: Query<&mut Node, With<GameHud>>,
-) {
-    let in_game = *state.get() == GameStateEnum::Game;
-    for mut node in &mut huds {
-        node.display = if in_game { Display::Flex } else { Display::None };
-    }
+fn player_label(player: &PlayerSnapshot) -> String {
+    let status = if player.is_out {
+        " (out)"
+    } else if !player.is_connected {
+        " (offline)"
+    } else if player.jail_turns > 0 {
+        " (in jail)"
+    } else {
+        ""
+    };
+    format!("{} - ${}{status}", player.name, player.money)
 }
 
 /// Updates each player row's label and highlights whoever's turn it is.
 pub(crate) fn scoreboard_system(
-    game: Res<GamesState>,
+    state: Res<GamesState>,
     mut rows: Query<(&ScoreboardRow, &Children, &mut BorderColor)>,
     mut texts: Query<&mut Text, With<ScoreboardRowText>>,
 ) {
+    let Some(game) = &state.game else {
+        return;
+    };
     for (row, children, mut border_color) in &mut rows {
-        let Some(player) = game.players.get(&row.0) else {
+        let Some(player) = game.player(row.0) else {
             continue;
         };
-        let mut label = format!("{} - ${}", player.name, player.money);
-        if player.is_bankrupt {
-            label.push_str(" (bankrupt)");
-        } else if player.is_in_jail {
-            label.push_str(" (in jail)");
-        }
         for &child in children {
             if let Ok(mut text) = texts.get_mut(child) {
-                text.0 = label.clone();
+                text.0 = player_label(player);
             }
         }
-        *border_color = if game.player_turn == row.0 {
+        *border_color = if game.current_player == row.0 {
             BorderColor::all(theme::COLOR_ACCENT)
         } else {
             BorderColor::all(TRANSPARENT)
@@ -164,25 +152,32 @@ pub(crate) fn scoreboard_system(
 }
 
 pub(crate) fn dice_readout_system(
-    game: Res<GamesState>,
+    state: Res<GamesState>,
     mut text: Single<&mut Text, With<DiceReadoutText>>,
 ) {
-    text.0 = match game.last_dice {
+    text.0 = match state.last_dice {
         Some((d1, d2)) => format!("Dice: {d1} + {d2} = {}", d1 + d2),
         None => String::new(),
     };
 }
 
 pub(crate) fn turn_banner_system(
-    game: Res<GamesState>,
+    state: Res<GamesState>,
     mut text: Single<&mut Text, With<TurnBannerText>>,
 ) {
-    text.0 = if game.player_turn == game.id {
-        "Your turn - press SPACE to roll".to_owned()
-    } else {
-        match game.players.get(&game.player_turn) {
-            Some(player) => format!("Waiting for {}...", player.name),
-            None => String::new(),
-        }
+    text.0 = turn_banner(&state, Instant::now()).unwrap_or_default();
+}
+
+/// Who the game is waiting for, and for how long.
+fn turn_banner(state: &GamesState, now: Instant) -> Option<String> {
+    let game = state.game.as_ref()?;
+    let is_my_turn = game.current_player == state.id;
+    let waiting_for = match game.phase {
+        Phase::Over { .. } => return None,
+        Phase::AwaitingRoll if is_my_turn => "Your turn - press SPACE to roll".to_owned(),
+        Phase::AwaitingBuyDecision if is_my_turn => "Your turn - buy or skip?".to_owned(),
+        _ => format!("Waiting for {}...", game.player(game.current_player)?.name),
     };
+    let time_left = state.turn_ends_at?.saturating_duration_since(now);
+    Some(format!("{waiting_for} ({}s)", time_left.as_secs()))
 }

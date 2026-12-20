@@ -4,12 +4,14 @@ use crate::screens::GameStateEnum;
 use crate::tools::despawn_screen;
 use crate::ui::theme;
 use crate::ui::toast::{spawn_toast, ToastCount, ToastKind};
-use bevy::tasks::AsyncComputeTaskPool;
 use bevy::{app::AppExit, prelude::*};
 use bevy_simple_text_input::{
     TextInput, TextInputPlugin, TextInputTextColor, TextInputTextFont, TextInputValue,
 };
-use shared::action::{Action, PlayerAction};
+use shared::protocol::{clean_name, ClientMessage, MAX_NAME_LENGTH};
+
+/// How many players to play with. There is no way to choose this yet.
+const PLAYERS: usize = 2;
 
 // This plugin manages the menu, with 5 different screens:
 // - a main menu with "New Game", "Settings", "Quit"
@@ -23,14 +25,14 @@ pub fn menu_plugin(app: &mut App) {
         .init_state::<MenuState>()
         .add_plugins(TextInputPlugin)
         .add_systems(OnEnter(GameStateEnum::Menu), menu_setup)
+        .add_systems(OnExit(GameStateEnum::Menu), menu_close)
         // Systems to handle the main menu screen
         .add_systems(OnEnter(MenuState::Main), main_menu_setup)
         .add_systems(OnExit(MenuState::Main), despawn_screen::<OnMainMenuScreen>)
         // Common systems to all screens that handles buttons behavior
         .add_systems(
             Update,
-            (menu_action, button_system, update_name_section)
-                .run_if(in_state(GameStateEnum::Menu)),
+            (menu_action, button_system, update_name_section).run_if(in_state(GameStateEnum::Menu)),
         );
 }
 
@@ -80,7 +82,9 @@ fn button_system(
 ) {
     for (interaction, mut background_color, selected) in &mut interaction_query {
         *background_color = match (*interaction, selected) {
-            (Interaction::Pressed, _) | (Interaction::None, Some(_)) => theme::BUTTON_PRESSED.into(),
+            (Interaction::Pressed, _) | (Interaction::None, Some(_)) => {
+                theme::BUTTON_PRESSED.into()
+            }
             (Interaction::Hovered, Some(_)) => theme::COLOR_ACCENT_HOVER.into(),
             (Interaction::Hovered, None) => theme::BUTTON_HOVERED.into(),
             (Interaction::None, None) => theme::BUTTON_NORMAL.into(),
@@ -90,6 +94,10 @@ fn button_system(
 
 fn menu_setup(mut menu_state: ResMut<NextState<MenuState>>) {
     menu_state.set(MenuState::Main);
+}
+
+fn menu_close(mut menu_state: ResMut<NextState<MenuState>>) {
+    menu_state.set(MenuState::Disabled);
 }
 
 fn main_menu_setup(mut commands: Commands) {
@@ -162,7 +170,10 @@ fn main_menu_setup(mut commands: Commands) {
                                 TextInputTextColor(TextColor(theme::COLOR_TEXT_PRIMARY)),
                             ));
                             parent
-                                .spawn((theme::button_bundle(220.0, 60.0), MenuButtonAction::SetName))
+                                .spawn((
+                                    theme::button_bundle(220.0, 60.0),
+                                    MenuButtonAction::SetName,
+                                ))
                                 .with_child((
                                     Text::new("Set Name"),
                                     theme::body_font(24.0),
@@ -219,10 +230,9 @@ fn menu_action(
     name_input: Query<&TextInputValue, With<TextInput>>,
     sender: Res<MessageSender>,
     mut app_exit_events: MessageWriter<AppExit>,
-    mut menu_state: ResMut<NextState<MenuState>>,
     mut game_state_enum: ResMut<NextState<GameStateEnum>>,
     mut state: ResMut<GamesState>,
-    toast_count: ResMut<ToastCount>,
+    mut toast_count: ResMut<ToastCount>,
 ) {
     for (interaction, menu_button_action) in &interaction_query {
         if *interaction != Interaction::Pressed {
@@ -236,47 +246,38 @@ fn menu_action(
                 let Ok(value) = name_input.single() else {
                     continue;
                 };
-                let name = value.0.trim().to_string();
-                if name.is_empty() {
+                let Some(name) = clean_name(&value.0) else {
                     spawn_toast(
                         &mut commands,
-                        "Please enter a name".to_string(),
+                        format!("Please enter a name of 1 to {MAX_NAME_LENGTH} characters"),
                         ToastKind::Warning,
                         3.0,
-                        toast_count,
+                        &mut toast_count,
                     );
                     break;
-                }
-                state.local_name = name.clone();
-                let sender = sender.clone();
-                let task_pool = AsyncComputeTaskPool::get();
-                task_pool
-                    .spawn(async move {
-                        sender
-                            .0
-                            .send(PlayerAction {
-                                action_type: Action::Identify,
-                                data: Some(name),
-                            })
-                            .await
-                            .unwrap();
-                    })
-                    .detach();
+                };
+                state.local_name = name.to_owned();
+                sender.send_name(name.to_owned());
                 break;
             }
             MenuButtonAction::Join => {
-                if state.id.is_nil() {
+                if state.id.is_nil() || state.is_offline {
+                    let problem = if state.is_offline {
+                        "There is no connection to the server"
+                    } else {
+                        "Please set a name first"
+                    };
                     spawn_toast(
                         &mut commands,
-                        "Please set a name first".to_string(),
+                        problem.to_owned(),
                         ToastKind::Warning,
                         3.0,
-                        toast_count,
+                        &mut toast_count,
                     );
                     break;
                 }
+                sender.send(ClientMessage::JoinQueue { players: PLAYERS });
                 game_state_enum.set(GameStateEnum::Game);
-                menu_state.set(MenuState::Disabled);
             }
         }
     }
@@ -293,10 +294,18 @@ fn update_name_section(
 ) {
     let confirmed = !state.id.is_nil();
     for mut node in &mut entry_query {
-        node.display = if confirmed { Display::None } else { Display::Flex };
+        node.display = if confirmed {
+            Display::None
+        } else {
+            Display::Flex
+        };
     }
     for mut node in &mut confirmed_query {
-        node.display = if confirmed { Display::Flex } else { Display::None };
+        node.display = if confirmed {
+            Display::Flex
+        } else {
+            Display::None
+        };
     }
     if confirmed {
         for mut text in &mut text_query {

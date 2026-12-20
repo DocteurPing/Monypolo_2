@@ -1,32 +1,41 @@
 use crate::communication::{handle_connection, serve};
 use crate::server_state::ServerState;
-use shared::action::PlayerAction;
+use shared::protocol::{
+    decode, encode, ClientMessage, GameEvent, GameSnapshot, Phase, Rejection, ServerMessage,
+    PROTOCOL_VERSION,
+};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
+use uuid::Uuid;
 
 const PATIENCE: Duration = Duration::from_secs(5);
 
-/// A player talking to the server the way the real client does.
-struct TestPlayer<S> {
+/// A client on a real connection.
+struct TestClient<S> {
     stream: BufReader<S>,
-    id: String,
+    id: Uuid,
+    token: Uuid,
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> TestPlayer<S> {
-    async fn identify(stream: S) -> Self {
-        let mut player = TestPlayer {
+impl<S: AsyncRead + AsyncWrite + Unpin> TestClient<S> {
+    fn new(stream: S) -> Self {
+        TestClient {
             stream: BufReader::new(stream),
-            id: String::new(),
+            id: Uuid::nil(),
+            token: Uuid::nil(),
+        }
+    }
+
+    async fn hello(&mut self, token: Option<Uuid>) {
+        self.send(&hello("Test", token)).await;
+        let Some(ServerMessage::Welcome { player, token }) = self.next().await else {
+            panic!("not welcome");
         };
-        player
-            .write(r#"{"action_type":"Identify","data":"Test"}"#)
-            .await;
-        player.write("\n").await;
-        player.id = player.wait_for("Identify").await;
-        player
+        (self.id, self.token) = (player, token);
     }
 
     async fn write(&mut self, text: &str) {
@@ -34,33 +43,47 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TestPlayer<S> {
         timeout(PATIENCE, written).await.unwrap().unwrap();
     }
 
-    async fn send(&mut self, action: &str) {
-        self.write(&format!("{{\"action_type\":\"{action}\",\"data\":null}}\n"))
-            .await;
+    async fn send(&mut self, message: &ClientMessage) {
+        self.write(&encode(message)).await;
     }
 
     /// The next message, or `None` if the server closed the connection.
-    async fn next(&mut self) -> Option<PlayerAction> {
+    async fn next(&mut self) -> Option<ServerMessage> {
         let mut line = String::new();
         let read = timeout(PATIENCE, self.stream.read_line(&mut line));
         match read.await.expect("the server sent nothing") {
             Ok(0) | Err(_) => None,
-            Ok(_) => Some(serde_json::from_str(&line).unwrap()),
+            Ok(_) => Some(decode(&line).unwrap()),
         }
     }
 
-    /// Skips to the next message of this type and returns its data.
-    async fn wait_for(&mut self, action: &str) -> String {
+    /// The next state of the game, skipping everything else.
+    async fn next_state(&mut self) -> GameSnapshot {
         loop {
-            let message = self.next().await.expect("the server closed the connection");
-            if format!("{:?}", message.action_type) == action {
-                return message.data.unwrap_or_default();
+            match self.next().await.expect("the server closed the connection") {
+                ServerMessage::GameJoined { state } | ServerMessage::GameUpdated { state, .. } => {
+                    return state
+                }
+                _ => {}
             }
         }
     }
+
+    async fn expect_rejection(&mut self, expected: Rejection) {
+        let message = self.next().await;
+        assert_eq!(message, Some(ServerMessage::Rejected { reason: expected }));
+    }
 }
 
-async fn start_server() -> (std::net::SocketAddr, Arc<ServerState>) {
+fn hello(name: &str, token: Option<Uuid>) -> ClientMessage {
+    ClientMessage::Hello {
+        protocol: PROTOCOL_VERSION,
+        name: name.to_owned(),
+        token,
+    }
+}
+
+async fn start_server() -> (SocketAddr, Arc<ServerState>) {
     let state = Arc::new(ServerState::default());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -68,22 +91,24 @@ async fn start_server() -> (std::net::SocketAddr, Arc<ServerState>) {
     (address, state)
 }
 
-async fn connect(address: std::net::SocketAddr) -> TestPlayer<TcpStream> {
-    TestPlayer::identify(TcpStream::connect(address).await.unwrap()).await
+async fn connect(address: SocketAddr) -> TestClient<TcpStream> {
+    TestClient::new(TcpStream::connect(address).await.unwrap())
 }
 
 /// Two players in a game, the one whose turn it is first.
-async fn start_game(
-    address: std::net::SocketAddr,
-) -> (TestPlayer<TcpStream>, TestPlayer<TcpStream>) {
+async fn start_game(address: SocketAddr) -> [TestClient<TcpStream>; 2] {
     let mut a = connect(address).await;
     let mut b = connect(address).await;
-    let turn = a.wait_for("PlayerTurn").await;
-    b.wait_for("PlayerTurn").await;
-    if turn == a.id {
-        (a, b)
+    for player in [&mut a, &mut b] {
+        player.hello(None).await;
+        player.send(&ClientMessage::JoinQueue { players: 2 }).await;
+    }
+    let state = a.next_state().await;
+    b.next_state().await;
+    if state.current_player == a.id {
+        [a, b]
     } else {
-        (b, a)
+        [b, a]
     }
 }
 
@@ -101,42 +126,89 @@ async fn wait_for_counts(state: &ServerState, counts: (usize, usize)) {
 #[tokio::test]
 async fn two_players_can_play() {
     let (address, _state) = start_server().await;
-    let (mut current, mut other) = start_game(address).await;
-    current.send("Roll").await;
-    current.wait_for("Roll").await;
-    other.wait_for("Roll").await;
+    let [mut current, mut other] = start_game(address).await;
+    current.send(&ClientMessage::Roll).await;
+    assert_eq!(current.next().await, other.next().await);
 }
 
 #[tokio::test]
-async fn the_other_player_wins_when_one_disconnects() {
-    let (address, state) = start_server().await;
-    let (current, mut other) = start_game(address).await;
-    drop(current);
-    assert_eq!(other.wait_for("GameOver").await, other.id);
+async fn a_bad_hello_is_explained_and_can_be_retried() {
+    let (address, _state) = start_server().await;
+    let mut client = connect(address).await;
+    client.send(&ClientMessage::Roll).await;
+    client.expect_rejection(Rejection::HelloExpected).await;
+    client.write("not json\n\n{}\n").await;
+    for _ in 0..3 {
+        client.expect_rejection(Rejection::Malformed).await;
+    }
+    client
+        .send(&ClientMessage::Hello {
+            protocol: PROTOCOL_VERSION + 1,
+            name: "Test".to_owned(),
+            token: None,
+        })
+        .await;
+    client
+        .expect_rejection(Rejection::IncompatibleVersion)
+        .await;
+    for name in ["", "  ", "a\nb", &"a".repeat(21)] {
+        client.send(&hello(name, None)).await;
+        client.expect_rejection(Rejection::InvalidName).await;
+    }
+    client.hello(None).await;
+    client.send(&hello("Again", None)).await;
+    client.expect_rejection(Rejection::AlreadyIdentified).await;
+}
 
-    let (mut current, other) = start_game(address).await;
-    drop(other);
-    assert_eq!(current.wait_for("GameOver").await, current.id);
-    assert_eq!(state.counts(), (0, 0));
+#[tokio::test]
+async fn an_endless_line_closes_the_connection() {
+    let (address, _state) = start_server().await;
+    let mut client = connect(address).await;
+    client.write(&"x".repeat(5000)).await;
+    assert_eq!(client.next().await, None);
+}
+
+#[tokio::test]
+async fn a_player_can_come_back_on_a_new_connection() {
+    let (address, _state) = start_server().await;
+    let [current, mut other] = start_game(address).await;
+    let (id, token) = (current.id, current.token);
+    drop(current);
+    assert!(!other.next_state().await.player(id).unwrap().is_connected);
+
+    let mut current = connect(address).await;
+    current.hello(Some(token)).await;
+    assert_eq!(current.id, id);
+    assert_eq!(current.next_state().await.current_player, id);
+    assert!(other.next_state().await.player(id).unwrap().is_connected);
+    current.next_state().await;
+    current.send(&ClientMessage::Roll).await;
+    assert_eq!(current.next().await, other.next().await);
 }
 
 #[tokio::test]
 async fn the_connection_stays_open_after_the_game() {
-    let (address, _state) = start_server().await;
-    let (mut winner, loser) = start_game(address).await;
-    drop(loser);
-    winner.wait_for("GameOver").await;
-    let closed = timeout(Duration::from_millis(100), winner.stream.fill_buf()).await;
-    assert!(closed.is_err(), "the server hung up on the winner");
+    let (address, state) = start_server().await;
+    let [mut winner, mut loser] = start_game(address).await;
+    loser.send(&ClientMessage::LeaveGame).await;
+    let phase = winner.next_state().await.phase;
+    assert_eq!(phase, Phase::Over { winner: winner.id });
+    assert_eq!(loser.next().await, Some(ServerMessage::GameLeft));
+    for player in [&mut winner, &mut loser] {
+        player.send(&ClientMessage::JoinQueue { players: 2 }).await;
+    }
+    winner.next_state().await;
+    assert_eq!(state.counts(), (0, 1));
 }
 
 #[tokio::test]
 async fn a_reset_connection_leaves_the_queue() {
     let (address, state) = start_server().await;
-    let player = connect(address).await;
+    let mut player = connect(address).await;
+    player.hello(None).await;
+    player.send(&ClientMessage::JoinQueue { players: 2 }).await;
     wait_for_counts(&state, (1, 0)).await;
-    // Closing with unread data or zero linger makes the server see an error
-    // instead of a clean end of stream.
+    // Makes the server see an error instead of a clean end of stream.
     let socket = player.stream.into_inner();
     socket.set_zero_linger().unwrap();
     drop(socket);
@@ -146,81 +218,73 @@ async fn a_reset_connection_leaves_the_queue() {
 #[tokio::test]
 async fn a_message_can_arrive_in_pieces() {
     let (address, _state) = start_server().await;
-    let (mut current, mut other) = start_game(address).await;
+    let [mut current, mut other] = start_game(address).await;
 
     // `other` is halfway through a message while the server writes to them.
-    other.write(r#"{"action_type":"Ro"#).await;
-    let mut turn = current.id.clone();
-    while turn != other.id {
-        current.send("Roll").await;
-        current.send("SkipBuyProperty").await;
-        turn = other.wait_for("PlayerTurn").await;
+    let (start, end) = ("{\"type\":\"ro", "ll\"}\n");
+    other.write(start).await;
+    loop {
+        current.send(&ClientMessage::Roll).await;
+        current.send(&ClientMessage::Decline).await;
+        let mut state = other.next_state().await;
+        if state.phase == Phase::AwaitingBuyDecision {
+            state = other.next_state().await;
+        }
+        if state.current_player == other.id {
+            break;
+        }
     }
-    other.write("ll\",\"data\":null}\n").await;
-    other.wait_for("Roll").await;
-}
-
-#[tokio::test]
-async fn invalid_messages_are_ignored() {
-    let (address, _state) = start_server().await;
-    let (mut current, _other) = start_game(address).await;
-    current.write("not json\n\n{}\n").await;
-    current.send("Roll").await;
-    current.wait_for("Roll").await;
+    other.write(end).await;
+    let Some(ServerMessage::GameUpdated { events, .. }) = other.next().await else {
+        panic!("the roll was lost");
+    };
+    assert!(matches!(events[0], GameEvent::DiceRolled { player, .. } if player == other.id));
 }
 
 #[tokio::test]
 async fn a_flooding_player_does_not_block_the_others() {
     let (address, _state) = start_server().await;
-    let (mut current, other) = start_game(address).await;
-    drop(other);
-    let flood = "{\"action_type\":\"SkipBuyProperty\",\"data\":null}\n".repeat(5000);
-    current.write(&flood).await;
+    let [mut current, _other] = start_game(address).await;
+    let flood = encode(&ClientMessage::Decline).repeat(5000);
+    // The server may hang up in the middle of it.
+    let _ = timeout(PATIENCE, current.stream.write_all(flood.as_bytes())).await;
     start_game(address).await;
-}
-
-/// Connects through a tiny in-memory pipe, so that a player who stops reading
-/// blocks the server's writes almost immediately.
-async fn connect_with_small_buffer(state: &Arc<ServerState>) -> TestPlayer<DuplexStream> {
-    let (client_side, server_side) = tokio::io::duplex(64);
-    tokio::spawn(handle_connection(server_side, Arc::clone(state)));
-    TestPlayer::identify(client_side).await
 }
 
 #[tokio::test]
 async fn a_player_who_stops_reading_is_disconnected() {
+    // Tiny in-memory pipes, so that the server's writes block immediately.
     let state = Arc::new(ServerState::default());
-    let mut stalled = connect_with_small_buffer(&state).await;
-    let other = connect_with_small_buffer(&state).await;
-    wait_for_counts(&state, (0, 1)).await;
+    let [mut stalled, mut other] = std::array::from_fn(|_| {
+        let (client_side, server_side) = tokio::io::duplex(64);
+        tokio::spawn(handle_connection(server_side, Arc::clone(&state)));
+        TestClient::new(client_side)
+    });
+    for player in [&mut stalled, &mut other] {
+        player.hello(None).await;
+        player.send(&ClientMessage::JoinQueue { players: 2 }).await;
+    }
 
     // `stalled` keeps playing but never reads, until the server gives up.
-    let (mut other_reader, mut other_writer) = tokio::io::split(other.stream.into_inner());
-    let game_over = async {
-        let mut lines = BufReader::new(&mut other_reader).lines();
-        while let Some(line) = lines.next_line().await.unwrap() {
-            if line.contains("GameOver") {
-                return line.contains(&other.id);
-            }
-        }
-        false
-    };
-    let play = async {
+    let game = async {
         loop {
-            for action in ["Roll", "SkipBuyProperty"] {
-                let line = format!("{{\"action_type\":\"{action}\",\"data\":null}}\n");
-                let _ = stalled.stream.write_all(line.as_bytes()).await;
-                let _ = other_writer.write_all(line.as_bytes()).await;
+            let state = other.next_state().await;
+            if !state.player(stalled.id).unwrap().is_connected {
+                return;
             }
-            tokio::task::yield_now().await;
+            let action = match state.phase {
+                Phase::AwaitingRoll => ClientMessage::Roll,
+                Phase::AwaitingBuyDecision => ClientMessage::Decline,
+                Phase::Over { .. } => panic!("the game ended too early"),
+            };
+            if state.current_player == other.id {
+                other.send(&action).await;
+            } else {
+                // Fails once the server hung up, which `other` is told next.
+                let _ = stalled.stream.write_all(encode(&action).as_bytes()).await;
+            }
         }
     };
-    let won = timeout(PATIENCE * 2, async {
-        tokio::select! {
-            won = game_over => won,
-            () = play => unreachable!(),
-        }
-    });
-    assert!(won.await.expect("the stalled player blocked the game"));
-    assert_eq!(state.counts(), (0, 0));
+    let finished = timeout(PATIENCE * 2, game).await;
+    finished.expect("the stalled player was never disconnected");
 }

@@ -5,7 +5,7 @@ mod screens;
 mod tools;
 mod ui;
 
-use crate::communication::{setup_network, MessageReceiver, MessageSender};
+use crate::communication::start_network;
 use crate::game_state::GamesState;
 use crate::screens::{add_camera, GameStateEnum};
 use crate::ui::toast::ToastCount;
@@ -13,17 +13,18 @@ use bevy::input::common_conditions::input_toggle_active;
 use bevy::prelude::*;
 use bevy_inspector_egui::bevy_egui::EguiPlugin;
 use bevy_inspector_egui::quick::WorldInspectorPlugin;
+use shared::protocol::server_address;
 
 #[tokio::main]
 async fn main() {
-    let (rx_server, tx_client) = setup_network().await;
+    let (receiver, sender) = start_network(server_address());
     // Initialize Bevy app
     App::new()
         .add_plugins(DefaultPlugins) // Add default Bevy plugins
         .init_state::<GameStateEnum>()
         .insert_resource(GamesState::default())
-        .insert_resource(MessageReceiver(rx_server))
-        .insert_resource(MessageSender(tx_client))
+        .insert_resource(receiver)
+        .insert_resource(sender)
         .insert_resource(ToastCount(0))
         .add_systems(Startup, add_camera)
         .add_plugins(EguiPlugin::default())

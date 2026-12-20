@@ -1,5 +1,5 @@
 # Monypolo_2
-Monypolo_2 is a multiplayer board game implemented in Rust. The game features a client-server architecture, where the client handles the user interface and game logic, and the server manages the game state and communication between players.
+Monypolo_2 is a multiplayer board game implemented in Rust. The game features a client-server architecture, where the server applies the rules and manages the game state, and the client shows it and passes on what the player does.
 
 ## Features
 - Multiplayer support
@@ -27,3 +27,14 @@ To run the client
 cd client
 cargo run
 ```
+
+Or start a server and two clients at once with `./scripts/run-dev.sh`.
+
+Both the server and the client use `127.0.0.1:8080`. Set `MONYPOLO_ADDRESS` to
+use another address, for example to play over a network:
+```bash
+MONYPOLO_ADDRESS=0.0.0.0:8080 cargo run -p server
+MONYPOLO_ADDRESS=192.168.1.20:8080 cargo run -p client
+```
+
+The messages they exchange are defined in `shared/src/protocol.rs`.

@@ -38,6 +38,11 @@ pub const PLAYER_COLORS: [Color; 6] = [
     Color::srgb(0.90, 0.45, 0.65), // pink
 ];
 
+/// The color of the player in this seat.
+pub fn player_color(seat: usize) -> Color {
+    PLAYER_COLORS[seat % PLAYER_COLORS.len()]
+}
+
 // The 8 classic Monopoly property group colors, in board order
 // (brown, light blue, pink, orange, red, yellow, green, dark blue).
 pub const PROPERTY_GROUP_COLORS: [Color; 8] = [
@@ -56,46 +61,46 @@ pub const PROPERTY_GROUP_COLORS: [Color; 8] = [
 // MAP1 (shared/src/maps/map1.rs) is the standard US board in standard
 // order, so this is a fixed lookup rather than something derived at runtime.
 const PROPERTY_GROUP_INDEX: [Option<usize>; 40] = [
-    None,       // 0  Go
-    Some(0),    // 1  Mediterranean Avenue
-    None,       // 2  Chance (Community Chest)
-    Some(0),    // 3  Baltic Avenue
-    None,       // 4  Tax
-    None,       // 5  Railroad
-    Some(1),    // 6  Oriental Avenue
-    None,       // 7  Chance
-    Some(1),    // 8  Vermont Avenue
-    Some(1),    // 9  Connecticut Avenue
-    None,       // 10 Jail
-    Some(2),    // 11 St. Charles Place
-    None,       // 12 Utility
-    Some(2),    // 13 States Avenue
-    Some(2),    // 14 Virginia Avenue
-    None,       // 15 Railroad
-    Some(3),    // 16 St. James Place
-    None,       // 17 Chance (Community Chest)
-    Some(3),    // 18 Tennessee Avenue
-    Some(3),    // 19 New York Avenue
-    None,       // 20 Free Parking
-    Some(4),    // 21 Kentucky Avenue
-    None,       // 22 Chance (Community Chest)
-    Some(4),    // 23 Indiana Avenue
-    Some(4),    // 24 Illinois Avenue
-    None,       // 25 Railroad
-    Some(5),    // 26 Atlantic Avenue
-    Some(5),    // 27 Ventnor Avenue
-    None,       // 28 Utility
-    Some(5),    // 29 Marvin Gardens
-    None,       // 30 Go To Jail
-    Some(6),    // 31 Pacific Avenue
-    Some(6),    // 32 North Carolina Avenue
-    None,       // 33 Chance (Community Chest)
-    Some(6),    // 34 Pennsylvania Avenue
-    None,       // 35 Railroad
-    None,       // 36 Chance
-    Some(7),    // 37 Park Place
-    None,       // 38 Luxury Tax
-    Some(7),    // 39 Boardwalk
+    None,    // 0  Go
+    Some(0), // 1  Mediterranean Avenue
+    None,    // 2  Chance (Community Chest)
+    Some(0), // 3  Baltic Avenue
+    None,    // 4  Tax
+    None,    // 5  Railroad
+    Some(1), // 6  Oriental Avenue
+    None,    // 7  Chance
+    Some(1), // 8  Vermont Avenue
+    Some(1), // 9  Connecticut Avenue
+    None,    // 10 Jail
+    Some(2), // 11 St. Charles Place
+    None,    // 12 Utility
+    Some(2), // 13 States Avenue
+    Some(2), // 14 Virginia Avenue
+    None,    // 15 Railroad
+    Some(3), // 16 St. James Place
+    None,    // 17 Chance (Community Chest)
+    Some(3), // 18 Tennessee Avenue
+    Some(3), // 19 New York Avenue
+    None,    // 20 Free Parking
+    Some(4), // 21 Kentucky Avenue
+    None,    // 22 Chance (Community Chest)
+    Some(4), // 23 Indiana Avenue
+    Some(4), // 24 Illinois Avenue
+    None,    // 25 Railroad
+    Some(5), // 26 Atlantic Avenue
+    Some(5), // 27 Ventnor Avenue
+    None,    // 28 Utility
+    Some(5), // 29 Marvin Gardens
+    None,    // 30 Go To Jail
+    Some(6), // 31 Pacific Avenue
+    Some(6), // 32 North Carolina Avenue
+    None,    // 33 Chance (Community Chest)
+    Some(6), // 34 Pennsylvania Avenue
+    None,    // 35 Railroad
+    None,    // 36 Chance
+    Some(7), // 37 Park Place
+    None,    // 38 Luxury Tax
+    Some(7), // 39 Boardwalk
 ];
 
 pub fn property_group_color(board_index: usize) -> Option<Color> {

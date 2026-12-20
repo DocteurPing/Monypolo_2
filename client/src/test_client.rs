@@ -5,6 +5,7 @@ use crate::communication::{MessageSender, NetworkEvent, NetworkReceiver};
 use crate::game_state::GamesState;
 use crate::screens::{board, menu, GameStateEnum};
 use crate::ui::live::live_plugin;
+use crate::ui::tile_card::tile_click_system;
 use crate::ui::toast::ToastCount;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::{ButtonState, InputPlugin};
@@ -91,7 +92,7 @@ impl Client {
     }
 
     pub(crate) fn receive(&mut self, message: ServerMessage) {
-        self.network(NetworkEvent::Received(message));
+        self.network(NetworkEvent::Received(Box::new(message)));
     }
 
     pub(crate) fn welcome(&mut self, player: Uuid) {
@@ -115,6 +116,7 @@ impl Client {
             money: 1234,
             position: 0,
             jail_turns: 0,
+            jail_cards: 0,
             is_out: false,
             is_connected: true,
         };
@@ -123,6 +125,8 @@ impl Client {
             board: MAP1.clone(),
             current_player: self.me,
             phase: Phase::AwaitingRoll,
+            trade: None,
+            trades_left: 3,
             time_left_ms: 60_000,
         }
     }
@@ -174,6 +178,28 @@ impl Client {
             }
             self.frames(2);
         }
+    }
+
+    /// Clicks a tile of the board. Without a window there is no mouse, so it is
+    /// put there for the one system that looks for it.
+    pub(crate) fn click_tile(&mut self, position: usize) {
+        let world = self.app.world_mut();
+        world.resource_mut::<GamesState>().hovered_tile = Some(position);
+        world
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Left);
+        world.run_system_cached(tile_click_system).unwrap();
+        world.resource_mut::<ButtonInput<MouseButton>>().reset_all();
+        world.resource_mut::<GamesState>().hovered_tile = None;
+        self.frames(2);
+    }
+
+    /// Whether there is a button with this name on screen.
+    pub(crate) fn has_button(&mut self, name: &str) -> bool {
+        let world = self.app.world_mut();
+        let mut buttons = world.query_filtered::<(Entity, &Name), With<Button>>();
+        let mut buttons = buttons.iter(world);
+        buttons.any(|(entity, n)| n.as_str() == name && is_shown(world, entity))
     }
 
     /// The texts of the interface that are on screen.

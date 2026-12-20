@@ -1,201 +1,72 @@
-use crate::board::{PropertyLevel, Tile};
+use crate::board::{Deed, Group, Tile};
 use lazy_static::lazy_static;
 
+fn street(name: &str, group: Group, price: u32, house_cost: u32, rents: [u32; 6]) -> Tile {
+    Tile::Property {
+        name: name.to_owned(),
+        group,
+        deed: Deed::new(price),
+        house_cost,
+        rents,
+        houses: 0,
+    }
+}
+
+fn railroad() -> Tile {
+    Tile::Railroad {
+        deed: Deed::new(200),
+        rents: [25, 50, 100, 200],
+    }
+}
+
+fn utility() -> Tile {
+    Tile::Utility {
+        deed: Deed::new(150),
+    }
+}
+
 lazy_static! {
+    /// The standard board.
     pub static ref MAP1: Vec<Tile> = vec![
         Tile::Go { amount: 200 },
-        Tile::Property {
-            name: "Mediterranean Avenue".to_owned(),
-            costs: vec![60],
-            rents: vec![2, 10, 30, 90, 160, 250],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Chance("Community Chest".to_owned()),
-        Tile::Property {
-            name: "Baltic Avenue".to_owned(),
-            costs: vec![60],
-            rents: vec![4, 20, 60, 180, 320, 450],
-            level: PropertyLevel::None,
-            owner: None,
-        },
+        street("Mediterranean Avenue", Group::Brown, 60, 50, [2, 10, 30, 90, 160, 250]),
+        Tile::CommunityChest,
+        street("Baltic Avenue", Group::Brown, 60, 50, [4, 20, 60, 180, 320, 450]),
         Tile::Tax { price: 200 },
-        Tile::Railroad {
-            owner: None,
-            cost: 200,
-            rents: vec![25, 50, 100, 200],
-        },
-        Tile::Property {
-            name: "Oriental Avenue".to_owned(),
-            costs: vec![100],
-            rents: vec![6, 30, 90, 270, 400, 550],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Chance("Chance".to_owned()),
-        Tile::Property {
-            name: "Vermont Avenue".to_owned(),
-            costs: vec![100],
-            rents: vec![6, 30, 90, 270, 400, 550],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Property {
-            name: "Connecticut Avenue".to_owned(),
-            costs: vec![120],
-            rents: vec![8, 40, 100, 300, 450, 600],
-            level: PropertyLevel::None,
-            owner: None,
-        },
+        railroad(),
+        street("Oriental Avenue", Group::LightBlue, 100, 50, [6, 30, 90, 270, 400, 550]),
+        Tile::Chance,
+        street("Vermont Avenue", Group::LightBlue, 100, 50, [6, 30, 90, 270, 400, 550]),
+        street("Connecticut Avenue", Group::LightBlue, 120, 50, [8, 40, 100, 300, 450, 600]),
         Tile::Jail,
-        Tile::Property {
-            name: "St. Charles Place".to_owned(),
-            costs: vec![140],
-            rents: vec![10, 50, 150, 450, 625, 750],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Utility {
-            cost: 150,
-            owner: None,
-        },
-        Tile::Property {
-            name: "States Avenue".to_owned(),
-            costs: vec![140],
-            rents: vec![10, 50, 150, 450, 625, 750],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Property {
-            name: "Virginia Avenue".to_owned(),
-            costs: vec![160],
-            rents: vec![12, 60, 180, 500, 700, 900],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Railroad {
-            owner: None,
-            cost: 200,
-            rents: vec![25, 50, 100, 200],
-        },
-        Tile::Property {
-            name: "St. James Place".to_owned(),
-            costs: vec![180],
-            rents: vec![14, 70, 200, 550, 750, 950],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Chance("Community Chest".to_owned()),
-        Tile::Property {
-            name: "Tennessee Avenue".to_owned(),
-            costs: vec![180],
-            rents: vec![14, 70, 200, 550, 750, 950],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Property {
-            name: "New York Avenue".to_owned(),
-            costs: vec![200],
-            rents: vec![16, 80, 220, 600, 800, 1000],
-            level: PropertyLevel::None,
-            owner: None,
-        },
+        street("St. Charles Place", Group::Pink, 140, 100, [10, 50, 150, 450, 625, 750]),
+        utility(),
+        street("States Avenue", Group::Pink, 140, 100, [10, 50, 150, 450, 625, 750]),
+        street("Virginia Avenue", Group::Pink, 160, 100, [12, 60, 180, 500, 700, 900]),
+        railroad(),
+        street("St. James Place", Group::Orange, 180, 100, [14, 70, 200, 550, 750, 950]),
+        Tile::CommunityChest,
+        street("Tennessee Avenue", Group::Orange, 180, 100, [14, 70, 200, 550, 750, 950]),
+        street("New York Avenue", Group::Orange, 200, 100, [16, 80, 220, 600, 800, 1000]),
         Tile::FreeParking,
-        Tile::Property {
-            name: "Kentucky Avenue".to_owned(),
-            costs: vec![220],
-            rents: vec![18, 90, 250, 700, 875, 1050],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Chance("Community Chest".to_owned()),
-        Tile::Property {
-            name: "Indiana Avenue".to_owned(),
-            costs: vec![220],
-            rents: vec![18, 90, 250, 700, 875, 1050],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Property {
-            name: "Illinois Avenue".to_owned(),
-            costs: vec![240],
-            rents: vec![20, 100, 300, 750, 925, 1100],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Railroad {
-            owner: None,
-            cost: 200,
-            rents: vec![25, 50, 100, 200],
-        },
-        Tile::Property {
-            name: "Atlantic Avenue".to_owned(),
-            costs: vec![260],
-            rents: vec![22, 110, 330, 800, 975, 1150],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Property {
-            name: "Ventnor Avenue".to_owned(),
-            costs: vec![260],
-            rents: vec![22, 110, 330, 800, 975, 1150],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Utility {
-            cost: 150,
-            owner: None
-        },
-        Tile::Property {
-            name: "Marvin Gardens".to_owned(),
-            costs: vec![280],
-            rents: vec![24, 120, 360, 850, 1025, 1200],
-            level: PropertyLevel::None,
-            owner: None,
-        },
+        street("Kentucky Avenue", Group::Red, 220, 150, [18, 90, 250, 700, 875, 1050]),
+        Tile::Chance,
+        street("Indiana Avenue", Group::Red, 220, 150, [18, 90, 250, 700, 875, 1050]),
+        street("Illinois Avenue", Group::Red, 240, 150, [20, 100, 300, 750, 925, 1100]),
+        railroad(),
+        street("Atlantic Avenue", Group::Yellow, 260, 150, [22, 110, 330, 800, 975, 1150]),
+        street("Ventnor Avenue", Group::Yellow, 260, 150, [22, 110, 330, 800, 975, 1150]),
+        utility(),
+        street("Marvin Gardens", Group::Yellow, 280, 150, [24, 120, 360, 850, 1025, 1200]),
         Tile::GoToJail,
-        Tile::Property {
-            name: "Pacific Avenue".to_owned(),
-            costs: vec![300],
-            rents: vec![26, 130, 390, 900, 1100, 1275],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Property {
-            name: "North Carolina Avenue".to_owned(),
-            costs: vec![300],
-            rents: vec![26, 130, 390, 900, 1100, 1275],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Chance("Community Chest".to_owned()),
-        Tile::Property {
-            name: "Pennsylvania Avenue".to_owned(),
-            costs: vec![320],
-            rents: vec![28, 150, 450, 1000, 1200, 1400],
-            level: PropertyLevel::None,
-            owner: None,
-        },
-        Tile::Railroad {
-            owner: None,
-            cost: 200,
-            rents: vec![25, 50, 100, 200],
-        },
-        Tile::Chance("Chance".to_owned()),
-        Tile::Property {
-            name: "Park Place".to_owned(),
-            costs: vec![350],
-            rents: vec![35, 175, 500, 1100, 1300, 1500],
-            level: PropertyLevel::None,
-            owner: None,
-        },
+        street("Pacific Avenue", Group::Green, 300, 200, [26, 130, 390, 900, 1100, 1275]),
+        street("North Carolina Avenue", Group::Green, 300, 200, [26, 130, 390, 900, 1100, 1275]),
+        Tile::CommunityChest,
+        street("Pennsylvania Avenue", Group::Green, 320, 200, [28, 150, 450, 1000, 1200, 1400]),
+        railroad(),
+        Tile::Chance,
+        street("Park Place", Group::DarkBlue, 350, 200, [35, 175, 500, 1100, 1300, 1500]),
         Tile::LuxuryTax { price: 100 },
-        Tile::Property {
-            name: "Boardwalk".to_owned(),
-            costs: vec![400],
-            rents: vec![50, 200, 600, 1400, 1700, 2000],
-            level: PropertyLevel::None,
-            owner: None,
-        },
+        street("Boardwalk", Group::DarkBlue, 400, 200, [50, 200, 600, 1400, 1700, 2000]),
     ];
 }

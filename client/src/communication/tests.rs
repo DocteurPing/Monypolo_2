@@ -50,7 +50,7 @@ async fn the_player_is_introduced_again_after_losing_the_connection() {
         .await;
     assert!(matches!(
         next(&events).await,
-        NetworkEvent::Received(ServerMessage::Welcome { .. })
+        NetworkEvent::Received(message) if matches!(*message, ServerMessage::Welcome { .. })
     ));
 
     drop(server);
@@ -111,6 +111,6 @@ async fn a_server_message_can_arrive_in_pieces() {
     server.writer.write_all(end.as_bytes()).await.unwrap();
     assert!(matches!(
         next(&events).await,
-        NetworkEvent::Received(ServerMessage::QueueLeft)
+        NetworkEvent::Received(message) if *message == ServerMessage::QueueLeft
     ));
 }

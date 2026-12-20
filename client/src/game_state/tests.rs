@@ -1,6 +1,8 @@
 use super::*;
 use crate::screens::board::TokenMove;
 use crate::test_client::Client;
+use crate::ui::event_log::LOG_LINES;
+use shared::board::HOTEL;
 use shared::protocol::ClientMessage;
 
 fn receive_event(client: &mut Client, event: GameEvent) {
@@ -18,7 +20,7 @@ fn the_game_is_shown_as_the_server_describes_it() {
     for text in ["Me", "Other", "$1234", "Your turn", "Roll (Space)"] {
         assert!(client.shows(text), "{text}");
     }
-    assert!(client.state().can_roll());
+    assert!(client.has_button("Roll (Space)"));
 }
 
 #[test]
@@ -47,12 +49,12 @@ fn rolling_is_only_possible_when_the_server_waits_for_it() {
     let mut client = Client::in_game();
     let other = client.other;
     client.update(|game| game.phase = Phase::AwaitingBuyDecision);
-    assert!(!client.state().can_roll());
+    assert!(!client.has_button("Roll (Space)"));
     client.update(|game| {
         game.phase = Phase::AwaitingRoll;
         game.current_player = other;
     });
-    assert!(!client.state().can_roll());
+    assert!(!client.has_button("Roll (Space)"));
     assert!(client.shows("Other's turn"));
     assert!(!client.shows("Roll (Space)"));
 }
@@ -97,16 +99,16 @@ fn owner_markers_follow_the_owner() {
         let price = client.state().entities.tiles[tile].price.unwrap();
         client.app.world().get::<Visibility>(price) != Some(&Visibility::Hidden)
     };
-    let (owner, before) = marker(&client);
-    assert_eq!(owner, me);
+    let (mark, before) = marker(&client);
+    assert_eq!(mark.seat, 0);
     assert!(!is_price_shown(&client, 3));
     client.update(|game| {
         game.board[1].set_owner(Some(other));
         game.board[3].set_owner(None);
     });
     assert_eq!(client.named("OwnershipMarker"), 1);
-    let (owner, after) = marker(&client);
-    assert_eq!(owner, other);
+    let (mark, after) = marker(&client);
+    assert_eq!(mark.seat, 1);
     assert_ne!(before, after);
     assert!(!is_price_shown(&client, 1));
     assert!(is_price_shown(&client, 3));
@@ -172,7 +174,7 @@ fn a_rematch_replaces_the_finished_game() {
     assert_eq!(client.named("Tile_"), 40);
     assert_eq!(client.named("Player_"), 2);
     assert_eq!(client.named("OwnershipMarker"), 0);
-    assert!(client.state().can_roll());
+    assert!(client.has_button("Roll (Space)"));
 }
 
 #[test]
@@ -205,7 +207,7 @@ fn leaving_goes_back_to_an_empty_menu() {
 fn the_game_goes_on_after_reconnecting_to_it() {
     let mut client = Client::in_game();
     client.network(NetworkEvent::Disconnected);
-    assert!(!client.state().can_roll());
+    assert!(!client.has_button("Roll (Space)"));
     assert!(client.state().game.is_some());
     assert!(client.shows("The connection was lost. Trying to get back..."));
     client.network(NetworkEvent::Connected);
@@ -214,7 +216,7 @@ fn the_game_goes_on_after_reconnecting_to_it() {
     client.receive(ServerMessage::GameJoined { state });
     assert_eq!(client.screen(), GameStateEnum::Game);
     assert_eq!(client.named("Tile_"), 40);
-    assert!(client.state().can_roll());
+    assert!(client.has_button("Roll (Space)"));
 }
 
 #[test]
@@ -238,4 +240,71 @@ fn failed_attempts_to_connect_are_only_mentioned_once() {
     let texts = client.texts();
     let offline = texts.iter().filter(|text| text.contains("retrying"));
     assert_eq!(offline.count(), 1);
+}
+
+#[test]
+fn houses_and_hotels_are_shown_on_the_board() {
+    let mut client = Client::in_game();
+    let me = client.me;
+    client.update(|game| {
+        game.board[1].set_owner(Some(me));
+        game.board[3].set_owner(Some(me));
+        game.board[1].set_houses(4);
+        game.board[3].set_houses(3);
+    });
+    assert_eq!((client.named("House"), client.named("Hotel")), (7, 0));
+    client.update(|game| game.board[1].set_houses(HOTEL));
+    assert_eq!((client.named("House"), client.named("Hotel")), (3, 1));
+    client.update(|game| {
+        game.board[1].set_houses(0);
+        game.board[3].set_houses(0);
+    });
+    assert_eq!((client.named("House"), client.named("Hotel")), (0, 0));
+    assert_eq!(client.named("OwnershipMarker"), 2);
+}
+
+#[test]
+fn a_mortgage_changes_the_owner_marker() {
+    let mut client = Client::in_game();
+    let me = client.me;
+    client.update(|game| game.board[5].set_owner(Some(me)));
+    let is_mortgaged = |client: &Client| {
+        let marker = client.state().entities.owner_markers[5];
+        marker.unwrap().0.is_mortgaged
+    };
+    assert!(!is_mortgaged(&client));
+    client.update(|game| game.board[5].deed_mut().unwrap().is_mortgaged = true);
+    assert!(is_mortgaged(&client));
+    assert_eq!(client.named("OwnershipMarker"), 1);
+}
+
+#[test]
+fn a_drawn_card_stays_until_the_next_roll() {
+    let mut client = Client::in_game();
+    let player = client.other;
+    let text = "Your savings pay off. Receive $150.";
+    let card = GameEvent::CardDrawn {
+        player,
+        deck: CardDeck::CommunityChest,
+        text: text.to_owned(),
+    };
+    receive_event(&mut client, card);
+    assert!(client.shows(text));
+    assert!(client.shows("Community Chest, drawn by Other"));
+    client.update(|game| game.players[1].money += 150);
+    assert!(client.shows(text));
+    let dice = (2, 5);
+    receive_event(&mut client, GameEvent::DiceRolled { player, dice });
+    assert!(!client.shows(text));
+}
+
+#[test]
+fn the_clock_starts_over_when_there_is_more_time() {
+    let mut client = Client::in_game();
+    let turn_length = |client: &Client| client.state().turn_length.as_secs();
+    assert_eq!(turn_length(&client), 60);
+    client.update(|game| game.time_left_ms = 20_000);
+    assert_eq!(turn_length(&client), 60, "the same clock, later");
+    client.update(|game| game.time_left_ms = 30_000);
+    assert_eq!(turn_length(&client), 30);
 }

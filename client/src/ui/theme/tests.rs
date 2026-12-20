@@ -11,7 +11,7 @@ fn contrast(a: Color, b: Color) -> f32 {
 
 #[test]
 fn texts_on_tiles_and_players_are_readable() {
-    let tiles = MAP1.iter().enumerate().map(|(i, tile)| tile_color(i, tile));
+    let tiles = MAP1.iter().map(tile_color);
     let players = (0..*PLAYERS_PER_GAME.end()).map(player_color);
     for color in tiles.chain(players) {
         let contrast = contrast(color, ink_for(color));

@@ -1,5 +1,7 @@
 use crate::communication::MessageSender;
 use crate::game_state::GamesState;
+use crate::ui::actions::{self, act, Action};
+use crate::ui::live::{Live, LiveText};
 use crate::ui::theme;
 use bevy::prelude::*;
 use shared::protocol::ClientMessage;
@@ -49,14 +51,63 @@ impl ButtonKind {
     }
 }
 
-/// A button that sends this message to the server when it is pressed.
+/// A button that does what the function returns. It is hidden as long as that is
+/// nothing.
 #[derive(Component)]
-pub(crate) struct ActionButton(pub(crate) ClientMessage);
+pub(crate) struct ActionButton(Live<Option<Action>>);
+
+impl ActionButton {
+    pub(crate) fn new(
+        action: impl Fn(&GamesState) -> Option<Action> + Send + Sync + 'static,
+    ) -> Self {
+        ActionButton(Live::new(action))
+    }
+
+    /// Always sends this message.
+    pub(crate) fn sending(message: ClientMessage) -> Self {
+        ActionButton::new(move |_| Some(Action::Send(message.clone())))
+    }
+
+    pub(crate) fn action(&self, state: &GamesState) -> Option<Action> {
+        self.0.get(state)
+    }
+}
 
 /// Leaves the game, once it is pressed a second time.
 #[derive(Component, Default)]
 pub(crate) struct LeaveButton {
     confirm: Option<Timer>,
+}
+
+/// Buttons that are less high than this have a smaller text.
+const SMALL_BUTTON_HEIGHT: f32 = 40.0;
+
+fn button_text(kind: ButtonKind, size: Vec2) -> impl Bundle {
+    let is_small = size.y < SMALL_BUTTON_HEIGHT;
+    (
+        theme::body_font(if is_small { 13.0 } else { 18.0 }),
+        TextColor(kind.ink()),
+        TextLayout::no_wrap(),
+    )
+}
+
+fn button(name: &str, kind: ButtonKind, size: Vec2) -> impl Bundle {
+    (
+        Button,
+        Node {
+            width: Val::Px(size.x),
+            height: Val::Px(size.y),
+            border: UiRect::all(Val::Px(theme::PANEL_BORDER_WIDTH)),
+            border_radius: BorderRadius::all(Val::Px(theme::RADIUS_SM)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(kind.background(Interaction::None)),
+        BorderColor::all(kind.border()),
+        Name::new(name.to_owned()),
+        kind,
+    )
 }
 
 /// Spawns a button. `behavior` is what tells systems what it does.
@@ -68,28 +119,22 @@ pub(crate) fn spawn_button(
     behavior: impl Bundle,
 ) {
     parent
-        .spawn((
-            Button,
-            Node {
-                width: Val::Px(size.x),
-                height: Val::Px(size.y),
-                border: UiRect::all(Val::Px(theme::PANEL_BORDER_WIDTH)),
-                border_radius: BorderRadius::all(Val::Px(theme::RADIUS_SM)),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            BackgroundColor(kind.background(Interaction::None)),
-            BorderColor::all(kind.border()),
-            Name::new(label.to_owned()),
-            kind,
-            behavior,
-        ))
-        .with_child((
-            Text::new(label),
-            theme::body_font(18.0),
-            TextColor(kind.ink()),
-        ));
+        .spawn((button(label, kind, size), behavior))
+        .with_child((Text::new(label), button_text(kind, size)));
+}
+
+/// Spawns a button whose label depends on the state of the game.
+pub(crate) fn spawn_live_button(
+    parent: &mut ChildSpawnerCommands,
+    name: &str,
+    label: LiveText,
+    kind: ButtonKind,
+    size: Vec2,
+    behavior: impl Bundle,
+) {
+    parent
+        .spawn((button(name, kind, size), behavior))
+        .with_child((label, button_text(kind, size)));
 }
 
 #[allow(clippy::type_complexity)]
@@ -122,41 +167,53 @@ pub(crate) fn action_button_system(
     mut state: ResMut<GamesState>,
     sender: Res<MessageSender>,
 ) {
-    for (interaction, ActionButton(message)) in &buttons {
+    for (interaction, button) in &buttons {
         if *interaction == Interaction::Pressed {
-            act(message.clone(), &mut state, &sender);
+            if let Some(action) = button.action(&state) {
+                act(action, &mut state, &sender);
+            }
         }
     }
 }
 
-/// The keys for what the player can do during their turn.
+/// A key does the first of these that is possible.
+type KeyActions = &'static [fn(&GamesState) -> Option<Action>];
+
+const KEYS: [(KeyCode, KeyActions); 8] = [
+    (KeyCode::Space, &[actions::roll]),
+    (KeyCode::KeyB, &[actions::buy, actions::lowest_bid]),
+    (
+        KeyCode::KeyN,
+        &[actions::decline, actions::pass_auction, |state| {
+            actions::answer_trade(state, false)
+        }],
+    ),
+    (KeyCode::KeyY, &[|state| actions::answer_trade(state, true)]),
+    (KeyCode::KeyP, &[actions::pay_jail_fine]),
+    (KeyCode::KeyC, &[actions::use_jail_card]),
+    (
+        KeyCode::KeyT,
+        &[
+            actions::withdraw_trade,
+            actions::open_trade,
+            actions::close_trade,
+        ],
+    ),
+    (KeyCode::Enter, &[actions::offer_trade]),
+];
+
 pub(crate) fn action_key_system(
     keys: Res<ButtonInput<KeyCode>>,
     mut state: ResMut<GamesState>,
     sender: Res<MessageSender>,
 ) {
-    for (key, message) in [
-        (KeyCode::Space, ClientMessage::Roll),
-        (KeyCode::KeyB, ClientMessage::Buy),
-        (KeyCode::KeyN, ClientMessage::Decline),
-    ] {
+    for (key, possible) in KEYS {
         if keys.just_pressed(key) {
-            act(message, &mut state, &sender);
+            if let Some(action) = possible.iter().find_map(|action| action(&state)) {
+                act(action, &mut state, &sender);
+            }
         }
     }
-}
-
-/// Sends a message to the server, unless it is pointless right now.
-fn act(message: ClientMessage, state: &mut GamesState, sender: &MessageSender) {
-    let is_turn_action = match message {
-        ClientMessage::Roll if state.can_roll() => true,
-        ClientMessage::Buy | ClientMessage::Decline if state.can_decide() => true,
-        ClientMessage::Roll | ClientMessage::Buy | ClientMessage::Decline => return,
-        _ => false,
-    };
-    // Keeps impatient players from doing the same thing twice.
-    state.is_waiting |= is_turn_action;
-    sender.send(message);
 }
 
 pub(crate) fn leave_button_system(

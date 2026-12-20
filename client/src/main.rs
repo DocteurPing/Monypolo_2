@@ -1,10 +1,12 @@
 mod communication;
+mod descriptions;
 mod game_state;
 mod helpers;
 mod screens;
 #[cfg(test)]
 mod test_client;
 mod tools;
+mod trade_draft;
 mod ui;
 
 use crate::communication::start_network;

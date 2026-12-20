@@ -16,7 +16,7 @@ pub(crate) enum NetworkEvent {
     Connected,
     /// Also sent every time a new attempt to connect fails.
     Disconnected,
-    Received(ServerMessage),
+    Received(Box<ServerMessage>),
 }
 
 #[derive(Resource, Deref)]
@@ -126,7 +126,7 @@ async fn talk(
                     }
                     _ => {}
                 }
-                let _ = to_game.send(NetworkEvent::Received(message)).await;
+                let _ = to_game.send(NetworkEvent::Received(Box::new(message))).await;
             }
             message = from_game.recv() => {
                 let Ok(message) = message else {

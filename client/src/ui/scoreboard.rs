@@ -4,7 +4,7 @@ use crate::game_state::GamesState;
 use crate::ui::board_tile::initial;
 use crate::ui::theme;
 use bevy::prelude::*;
-use shared::protocol::{PlayerSnapshot, PLAYERS_PER_GAME};
+use shared::protocol::{Phase, PlayerSnapshot, PLAYERS_PER_GAME};
 use uuid::Uuid;
 
 const PANEL_WIDTH: f32 = 290.0;
@@ -90,6 +90,7 @@ fn spawn_cells(row: &mut ChildSpawnerCommands, seat: usize) {
     row.spawn(Node {
         flex_grow: 1.0,
         flex_basis: Val::Px(0.0),
+        min_width: Val::Px(0.0),
         overflow: Overflow::clip(),
         ..default()
     })
@@ -118,9 +119,19 @@ fn spawn_cells(row: &mut ChildSpawnerCommands, seat: usize) {
     }
 }
 
-fn status(player: &PlayerSnapshot, me: Uuid) -> &'static str {
+fn status(player: &PlayerSnapshot, phase: &Phase, me: Uuid) -> &'static str {
+    let (leads, has_passed) = match phase {
+        Phase::Auction { bidder, passed, .. } => {
+            (*bidder == Some(player.id), passed.contains(&player.id))
+        }
+        _ => (false, false),
+    };
     if player.is_out {
         "out"
+    } else if leads {
+        "leads"
+    } else if has_passed {
+        "passed"
     } else if !player.is_connected {
         "offline"
     } else if player.jail_turns > 0 {
@@ -162,7 +173,7 @@ pub(crate) fn scoreboard_system(
         text.set_if_neq(Text(match cell.column {
             Column::Initial => initial(&player.name),
             Column::Name => player.name.clone(),
-            Column::Status => status(player, state.id).to_owned(),
+            Column::Status => status(player, &game.phase, state.id).to_owned(),
             Column::Money => format!("${}", player.money),
         }));
         if matches!(cell.column, Column::Name | Column::Money) {

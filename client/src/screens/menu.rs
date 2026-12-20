@@ -100,19 +100,19 @@ fn menu_setup(mut commands: Commands, state: Res<GamesState>, players: Res<Playe
                     panel
                         .spawn((
                             column(theme::SPACING_SM),
-                            ShownWhen(|state| !has_name(state)),
+                            ShownWhen::new(|state| !has_name(state)),
                         ))
                         .with_children(|section| spawn_name_entry(section, &state.local_name));
                     panel
-                        .spawn((column(theme::SPACING_SM), ShownWhen(has_name)))
+                        .spawn((column(theme::SPACING_SM), ShownWhen::new(has_name)))
                         .with_children(|section| spawn_game_choice(section, players.0));
                     let quit = MenuButtonAction::Quit;
                     spawn_button(panel, "Quit", ButtonKind::Secondary, BUTTON_SIZE, quit);
                     panel.spawn((
-                        LiveText(connection_text),
+                        LiveText::new(connection_text),
                         theme::body_font(13.0),
                         TextColor(theme::COLOR_DANGER_TEXT),
-                        ShownWhen(|state| state.is_offline),
+                        ShownWhen::new(|state| state.is_offline),
                     ));
                 });
         });
@@ -160,7 +160,7 @@ fn spawn_name_entry(section: &mut ChildSpawnerCommands, name: &str) {
 /// Shown once the player has a name.
 fn spawn_game_choice(section: &mut ChildSpawnerCommands, players: usize) {
     section.spawn((
-        LiveText(|state| format!("Playing as {}", state.local_name)),
+        LiveText::new(|state| format!("Playing as {}", state.local_name)),
         theme::body_font(18.0),
         TextColor(theme::COLOR_SUCCESS),
         Node {

@@ -225,7 +225,8 @@ async fn a_message_can_arrive_in_pieces() {
     other.write(start).await;
     loop {
         current.send(&ClientMessage::Roll).await;
-        current.send(&ClientMessage::Decline).await;
+        // Declining would start an auction.
+        current.send(&ClientMessage::Buy).await;
         let mut state = other.next_state().await;
         if state.phase == Phase::AwaitingBuyDecision {
             state = other.next_state().await;
@@ -272,12 +273,20 @@ async fn a_player_who_stops_reading_is_disconnected() {
             if !state.player(stalled.id).unwrap().is_connected {
                 return;
             }
-            let action = match state.phase {
-                Phase::AwaitingRoll => ClientMessage::Roll,
-                Phase::AwaitingBuyDecision => ClientMessage::Decline,
-                Phase::Over { .. } => panic!("the game ended too early"),
+            let (player, action) = match state.phase {
+                Phase::AwaitingRoll => (state.current_player, ClientMessage::Roll),
+                Phase::AwaitingBuyDecision => (state.current_player, ClientMessage::Decline),
+                Phase::Auction { passed, .. } => {
+                    let has_passed = passed.contains(&other.id);
+                    let next = if has_passed { stalled.id } else { other.id };
+                    (next, ClientMessage::PassAuction)
+                }
+                // Nobody ever owns anything here.
+                Phase::AwaitingPayment { .. } | Phase::Over { .. } => {
+                    panic!("the game went wrong")
+                }
             };
-            if state.current_player == other.id {
+            if player == other.id {
                 other.send(&action).await;
             } else {
                 // Fails once the server hung up, which `other` is told next.

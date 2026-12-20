@@ -1,5 +1,5 @@
 use crate::client::{Client, Outbox};
-use crate::rules::Game;
+use crate::rules::{Decks, Game};
 use shared::maps::map1::MAP1;
 use shared::protocol::{encode, GameEvent, GameSnapshot, PlayerSnapshot, Rejection, ServerMessage};
 use std::time::{Duration, Instant};
@@ -8,8 +8,14 @@ use uuid::Uuid;
 /// How long players can take.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TimeLimits {
-    /// For each roll or buy decision, before the server plays for them.
+    /// For each roll or other decision, before the server plays for them.
     pub(crate) turn: Duration,
+    /// To answer a trade, if their turn doesn't take longer anyway.
+    pub(crate) trade: Duration,
+    /// For an auction without any bids.
+    pub(crate) auction: Duration,
+    /// To outbid someone, if the auction doesn't take longer anyway.
+    pub(crate) bid: Duration,
     /// To come back after losing the connection, before they leave the game.
     pub(crate) reconnect: Duration,
 }
@@ -18,6 +24,9 @@ impl Default for TimeLimits {
     fn default() -> Self {
         Self {
             turn: Duration::from_secs(60),
+            trade: Duration::from_secs(30),
+            auction: Duration::from_secs(20),
+            bid: Duration::from_secs(10),
             reconnect: Duration::from_secs(60),
         }
     }
@@ -58,9 +67,10 @@ impl Session {
     pub(crate) fn start(clients: Vec<Client>, limits: TimeLimits, now: Instant) -> Self {
         let ids: Vec<Uuid> = clients.iter().map(|client| client.id).collect();
         let first = rand::random_range(0..ids.len());
+        let decks = Decks::shuffled(&mut rand::rng());
         let session = Self {
             id: Uuid::new_v4(),
-            game: Game::new(&ids, MAP1.clone(), first),
+            game: Game::new(&ids, MAP1.clone(), decks, first),
             seats: clients
                 .into_iter()
                 .map(|client| Seat {
@@ -244,14 +254,16 @@ impl Session {
     /// Tells everyone what happened. Must be called after every change.
     fn publish(&mut self, events: Vec<GameEvent>, now: Instant) {
         log::debug!("Game {}: {events:?}", self.id);
-        let waits_for_someone_new = events.iter().any(|event| {
-            matches!(
-                event,
-                GameEvent::TurnStarted { .. } | GameEvent::BuyOffered { .. }
-            )
-        });
-        if waits_for_someone_new {
-            self.turn_deadline = now + self.limits.turn;
+        for event in &events {
+            self.turn_deadline = match event {
+                GameEvent::TurnStarted { .. }
+                | GameEvent::BuyOffered { .. }
+                | GameEvent::PaymentDue { .. } => now + self.limits.turn,
+                GameEvent::AuctionStarted { .. } => now + self.limits.auction,
+                GameEvent::BidPlaced { .. } => self.turn_deadline.max(now + self.limits.bid),
+                GameEvent::TradeOffered { .. } => self.turn_deadline.max(now + self.limits.trade),
+                _ => continue,
+            };
         }
         self.broadcast(&ServerMessage::GameUpdated {
             events,
@@ -287,13 +299,16 @@ impl Session {
                     money: player.money,
                     position: player.position,
                     jail_turns: player.jail_turns,
+                    jail_cards: player.jail_cards.len() as u8,
                     is_out: player.is_out,
                     is_connected: matches!(seat.presence, Presence::Here(_)),
                 })
                 .collect(),
             board: self.game.board().to_vec(),
             current_player: self.game.current_player(),
-            phase: self.game.phase(),
+            phase: self.game.phase().clone(),
+            trade: self.game.trade().cloned(),
+            trades_left: self.game.trades_left(),
             time_left_ms: self
                 .turn_deadline
                 .saturating_duration_since(now)

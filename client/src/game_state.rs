@@ -1,21 +1,45 @@
 use crate::communication::NetworkEvent;
+use crate::descriptions::{describe_event, describe_rejection};
 use crate::screens::board::{
-    spawn_board_root, spawn_owner_marker, spawn_tiles, spawn_token, token_spots, TilePulse,
-    TokenMove,
+    spawn_board_root, spawn_owner_marker, spawn_tiles, spawn_token, token_spots, OwnerMark,
+    TilePulse, TokenMove,
 };
 use crate::screens::GameStateEnum;
-use crate::ui::board_tile::{tile_name, TileEntity};
+use crate::trade_draft::{Side, TradeDraft};
+use crate::ui::board_tile::TileEntity;
 use crate::ui::event_log::LOG_LINES;
 use crate::ui::toast::{spawn_toast, ToastCount, ToastKind};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::sprite_render::ColorMaterial;
-use shared::protocol::{GameEvent, GameSnapshot, Phase, Rejection, ServerMessage, MAX_NAME_LENGTH};
+use shared::protocol::{CardDeck, GameEvent, GameSnapshot, Phase, PlayerSnapshot, ServerMessage};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 const TOAST_SECONDS: f32 = 3.0;
+/// Messages take a moment, so the time that is left never matches exactly.
+const CLOCK_TOLERANCE: Duration = Duration::from_millis(500);
+
+/// What the middle of the board is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Center {
+    Turn,
+    Auction,
+    /// Someone offered this player a trade.
+    TradeOffer,
+    /// This player is putting a trade together.
+    TradeDraft,
+    Over,
+}
+
+/// The Chance or Community Chest card that was drawn last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DrawnCard {
+    pub(crate) player: String,
+    pub(crate) deck: CardDeck,
+    pub(crate) text: String,
+}
 
 /// Everything the client knows. It only repeats what the server says: the
 /// rules are never applied here.
@@ -29,7 +53,7 @@ pub(crate) struct GamesState {
     pub(crate) queue: Option<(usize, usize)>,
     pub(crate) game: Option<GameSnapshot>,
     pub(crate) turn_ends_at: Option<Instant>,
-    /// The most time that was left so far.
+    /// How much time there was when the clock was last wound up.
     pub(crate) turn_length: Duration,
     pub(crate) last_dice: Option<(u8, u8)>,
     /// How often the dice were rolled, to notice the same roll twice.
@@ -40,6 +64,13 @@ pub(crate) struct GamesState {
     pub(crate) rematch: Option<(usize, usize)>,
     /// This player did something, but the server has not answered yet.
     pub(crate) is_waiting: bool,
+    /// Until the next roll.
+    pub(crate) drawn_card: Option<DrawnCard>,
+    /// The tile under the mouse.
+    pub(crate) hovered_tile: Option<usize>,
+    /// The tile that was clicked, to do something with it.
+    pub(crate) selected_tile: Option<usize>,
+    pub(crate) trade_draft: Option<TradeDraft>,
     entities: GameEntities,
 }
 
@@ -52,24 +83,56 @@ struct GameEntities {
     tiles: Vec<TileEntity>,
     /// In the order of the players.
     tokens: Vec<Entity>,
-    /// In board order: the owner being shown, and their marker.
-    owner_markers: Vec<Option<(Uuid, Entity)>>,
+    /// In board order: what the marker of the owner shows, and the marker.
+    owner_markers: Vec<Option<(OwnerMark, Entity)>>,
 }
 
 impl GamesState {
-    pub(crate) fn can_roll(&self) -> bool {
-        self.can_act_in(Phase::AwaitingRoll)
+    pub(crate) fn me(&self) -> Option<&PlayerSnapshot> {
+        self.game.as_ref()?.player(self.id)
     }
 
-    /// Whether the player can buy or decline the tile they are on.
-    pub(crate) fn can_decide(&self) -> bool {
-        self.can_act_in(Phase::AwaitingBuyDecision)
+    /// The game, unless it has to wait for the server first.
+    pub(crate) fn playable(&self) -> Option<&GameSnapshot> {
+        let is_ready = !self.is_waiting && !self.is_offline;
+        self.game.as_ref().filter(|_| is_ready)
     }
 
-    fn can_act_in(&self, phase: Phase) -> bool {
-        let is_my_turn =
-            |game: &GameSnapshot| game.phase == phase && game.current_player == self.id;
-        !self.is_waiting && !self.is_offline && self.game.as_ref().is_some_and(is_my_turn)
+    pub(crate) fn center(&self) -> Center {
+        let Some(game) = &self.game else {
+            return Center::Turn;
+        };
+        let trade = game.trade.as_ref();
+        match game.phase {
+            Phase::Over { .. } => Center::Over,
+            Phase::Auction { .. } => Center::Auction,
+            _ if trade.is_some_and(|trade| trade.to == self.id) => Center::TradeOffer,
+            _ if self.trade_draft.is_some() => Center::TradeDraft,
+            _ => Center::Turn,
+        }
+    }
+
+    /// The tile that the details are about: the one under the mouse, the one
+    /// that was clicked, or the one the current player stands on.
+    pub(crate) fn shown_tile(&self) -> Option<usize> {
+        let game = self.game.as_ref()?;
+        let standing_on = || Some(game.player(game.current_player)?.position);
+        (self.hovered_tile.or(self.selected_tile)).or_else(standing_on)
+    }
+
+    /// Whether a tile stands out on the board.
+    pub(crate) fn is_highlighted(&self, position: usize) -> bool {
+        let trade = self.game.as_ref().and_then(|game| game.trade.as_ref());
+        let has = |tiles: &[usize]| tiles.contains(&position);
+        match (self.center(), &self.trade_draft, trade) {
+            (Center::TradeDraft, Some(draft), _) => [Side::Give, Side::Take]
+                .iter()
+                .any(|&side| has(&draft.items(side).tiles)),
+            (Center::TradeOffer, _, Some(trade)) => {
+                has(&trade.give.tiles) || has(&trade.take.tiles)
+            }
+            _ => self.selected_tile == Some(position),
+        }
     }
 
     pub(crate) fn winner(&self) -> Option<Uuid> {
@@ -137,7 +200,7 @@ pub(crate) fn handle_network_event(event: NetworkEvent, state: &mut GamesState, 
             state.is_offline = true;
             state.is_waiting = false;
         }
-        NetworkEvent::Received(message) => handle_message(message, state, ui),
+        NetworkEvent::Received(message) => handle_message(*message, state, ui),
     }
 }
 
@@ -166,9 +229,20 @@ fn handle_message(message: ServerMessage, state: &mut GamesState, ui: &mut GameU
             state: game,
         } => {
             for event in &events {
-                if let GameEvent::DiceRolled { dice, .. } = event {
-                    state.last_dice = Some(*dice);
-                    state.rolls += 1;
+                match event {
+                    GameEvent::DiceRolled { dice, .. } => {
+                        state.last_dice = Some(*dice);
+                        state.rolls += 1;
+                        state.drawn_card = None;
+                    }
+                    GameEvent::CardDrawn { player, deck, text } => {
+                        state.drawn_card = Some(DrawnCard {
+                            player: player_name(&game, *player).to_owned(),
+                            deck: *deck,
+                            text: text.clone(),
+                        });
+                    }
+                    _ => {}
                 }
                 if let Some((text, kind)) = describe_event(event, &game) {
                     state.log(text, kind);
@@ -225,12 +299,46 @@ fn show_game(game: GameSnapshot, state: &mut GamesState, ui: &mut GameUi) {
         move_tokens(old, &game, &state.entities, ui);
     }
     update_owner_markers(&game, &mut state.entities, ui);
+    update_plans(&game, state);
 
     let time_left = Duration::from_millis(game.time_left_ms);
-    state.turn_ends_at = Some(Instant::now() + time_left);
-    state.turn_length = state.turn_length.max(time_left);
+    let now = Instant::now();
+    if time_left > state.time_left(now) + CLOCK_TOLERANCE {
+        state.turn_length = time_left;
+    }
+    state.turn_ends_at = Some(now + time_left);
     state.is_waiting = false;
     state.game = Some(game);
+}
+
+/// Drops what the player was about to do, if it makes no sense any more.
+fn update_plans(game: &GameSnapshot, state: &mut GamesState) {
+    let is_asked_about_tile = matches!(
+        game.phase,
+        Phase::AwaitingBuyDecision | Phase::Auction { .. }
+    );
+    let is_new = (state.game.as_ref()).is_none_or(|old| {
+        std::mem::discriminant(&old.phase) != std::mem::discriminant(&game.phase)
+    });
+    if is_asked_about_tile && is_new {
+        // The details should be about that tile.
+        state.selected_tile = None;
+    }
+
+    let me = state.id;
+    let can_trade = game.current_player == me
+        && !matches!(game.phase, Phase::Auction { .. } | Phase::Over { .. });
+    state.trade_draft = state.trade_draft.take().filter(|draft| {
+        let is_here = game.player(draft.partner).is_some_and(|p| !p.is_out);
+        let is_offered = game.trade.as_ref().is_some_and(|trade| {
+            trade.from == me
+                && (trade.to, &trade.give, &trade.take) == (draft.partner, &draft.give, &draft.take)
+        });
+        can_trade && is_here && !is_offered
+    });
+    if let Some(draft) = &mut state.trade_draft {
+        draft.update(game, me);
+    }
 }
 
 fn move_tokens(old: &GameSnapshot, game: &GameSnapshot, entities: &GameEntities, ui: &mut GameUi) {
@@ -256,18 +364,22 @@ fn move_tokens(old: &GameSnapshot, game: &GameSnapshot, entities: &GameEntities,
 fn update_owner_markers(game: &GameSnapshot, entities: &mut GameEntities, ui: &mut GameUi) {
     let tiles = entities.tiles.iter().zip(&mut entities.owner_markers);
     for ((tile_entity, marker), tile) in tiles.zip(&game.board) {
-        let owner = tile.owner();
-        if marker.map(|(shown, _)| shown) == owner {
+        let seat = (game.players.iter()).position(|player| Some(player.id) == tile.owner());
+        let mark = seat.map(|seat| OwnerMark {
+            seat,
+            houses: tile.houses(),
+            is_mortgaged: tile.is_mortgaged(),
+        });
+        if marker.map(|(shown, _)| shown) == mark {
             continue;
         }
         if let Some((_, entity)) = marker.take() {
             ui.commands.entity(entity).despawn();
         }
-        let seat = game.players.iter().position(|p| Some(p.id) == owner);
-        *marker = seat.map(|seat| {
-            let owner = &game.players[seat];
-            let entity = spawn_owner_marker(tile_entity.root, seat, owner, ui);
-            (owner.id, entity)
+        *marker = mark.map(|mark| {
+            let owner = &game.players[mark.seat];
+            let entity = spawn_owner_marker(tile_entity.root, mark, owner, ui);
+            (mark, entity)
         });
         if let Some(price) = tile_entity.price {
             let visibility = if marker.is_some() {
@@ -280,98 +392,9 @@ fn update_owner_markers(game: &GameSnapshot, entities: &mut GameEntities, ui: &m
     }
 }
 
-fn player_name(game: &GameSnapshot, player: Uuid) -> &str {
+pub(crate) fn player_name(game: &GameSnapshot, player: Uuid) -> &str {
     game.player(player)
         .map_or("Someone", |player| player.name.as_str())
-}
-
-/// The line in the log for an event, or `None` if the screen already shows it.
-fn describe_event(event: &GameEvent, game: &GameSnapshot) -> Option<(String, ToastKind)> {
-    let name = |player: &Uuid| player_name(game, *player);
-    let tile = |position: &usize| game.board.get(*position).map_or("this tile", tile_name);
-    Some(match event {
-        GameEvent::TurnStarted { .. }
-        | GameEvent::Moved { .. }
-        | GameEvent::BuyOffered { .. }
-        | GameEvent::GameOver { .. } => return None,
-        GameEvent::TurnTimedOut { player } => (
-            format!("{} took too long", name(player)),
-            ToastKind::Warning,
-        ),
-        GameEvent::DiceRolled {
-            player,
-            dice: (dice1, dice2),
-        } => (
-            format!("{} rolled {dice1} and {dice2}", name(player)),
-            ToastKind::Info,
-        ),
-        GameEvent::GoMoneyReceived { player, amount } => (
-            format!("{} got ${amount} from GO!", name(player)),
-            ToastKind::Success,
-        ),
-        GameEvent::PropertyBought { player, position } => (
-            format!("{} bought {}!", name(player), tile(position)),
-            ToastKind::Success,
-        ),
-        GameEvent::BuyDeclined { player, position } => (
-            format!("{} did not buy {}", name(player), tile(position)),
-            ToastKind::Info,
-        ),
-        GameEvent::RentPaid {
-            player,
-            owner,
-            amount,
-        } => (
-            format!("{} paid ${amount} rent to {}", name(player), name(owner)),
-            ToastKind::Warning,
-        ),
-        GameEvent::TaxPaid { player, amount } => (
-            format!("{} paid ${amount} tax", name(player)),
-            ToastKind::Warning,
-        ),
-        GameEvent::SentToJail { player } => (
-            format!("{} is going to jail!", name(player)),
-            ToastKind::Danger,
-        ),
-        GameEvent::FreedFromJail { player } => {
-            (format!("{} is out of jail", name(player)), ToastKind::Info)
-        }
-        GameEvent::WentBankrupt { player, .. } => {
-            (format!("{} is bankrupt!", name(player)), ToastKind::Danger)
-        }
-        GameEvent::PlayerDisconnected { player } => (
-            format!("{} lost the connection", name(player)),
-            ToastKind::Warning,
-        ),
-        GameEvent::PlayerReconnected { player } => {
-            (format!("{} is back", name(player)), ToastKind::Success)
-        }
-        GameEvent::PlayerLeft { player } => {
-            (format!("{} left the game", name(player)), ToastKind::Danger)
-        }
-    })
-}
-
-fn describe_rejection(reason: Rejection) -> String {
-    let text = match reason {
-        Rejection::IncompatibleVersion => "This version of the game doesn't match the server's",
-        Rejection::InvalidName => {
-            return format!("Please enter a name of 1 to {MAX_NAME_LENGTH} characters")
-        }
-        Rejection::AlreadyInQueue => "You are already waiting for a game",
-        Rejection::AlreadyInGame => "You are already in a game",
-        Rejection::NotInGame => "You are not in a game any more",
-        Rejection::NotYourTurn => "It is not your turn",
-        Rejection::NotNow => "You can't do that right now",
-        Rejection::CannotAfford => "You can't afford this",
-        Rejection::GameOver => "The game is over",
-        // These can only come from a bug in the client.
-        Rejection::Malformed
-        | Rejection::HelloExpected
-        | Rejection::AlreadyIdentified
-        | Rejection::InvalidPlayerCount => "The server did not understand that",
-    };
-    text.to_owned()
 }
 
 #[cfg(test)]

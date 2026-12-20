@@ -2,7 +2,7 @@ use crate::client::{Client, Outbox};
 use crate::server_state::ServerState;
 use crate::session::TimeLimits;
 use shared::protocol::{
-    decode, ClientMessage, GameEvent, GameSnapshot, Phase, Rejection, ServerMessage,
+    decode, ClientMessage, GameEvent, GameSnapshot, Phase, Rejection, ServerMessage, TradeItems,
 };
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -238,10 +238,15 @@ fn actions_are_sent_to_everyone_with_the_new_state() {
     };
     let player = current.client.id;
     assert!(matches!(events[0], GameEvent::DiceRolled { player: p, .. } if p == player));
-    let GameEvent::Moved { position, .. } = events[1] else {
-        panic!("expected a move, got {events:?}");
-    };
-    assert_eq!(state.player(player).unwrap().position, position);
+    assert!(matches!(events[1], GameEvent::Moved { player: p, .. } if p == player));
+    // A card may have moved them on.
+    let mut positions = events.iter().rev().filter_map(|event| match event {
+        GameEvent::Moved { position, .. } => Some(*position),
+        GameEvent::SentToJail { .. } => Some(10),
+        _ => None,
+    });
+    let position = state.player(player).unwrap().position;
+    assert_eq!(positions.next(), Some(position));
 }
 
 #[test]
@@ -451,6 +456,88 @@ fn the_clock_is_not_reset_by_others_connecting() {
     );
 }
 
+/// Players whose game just reached its first auction, with nothing left to read.
+fn start_auction<const N: usize>(world: &World) -> [Player; N] {
+    let mut players: [Player; N] = world.start_game();
+    for _ in 0..1000 {
+        for player in &players {
+            world.send(player, ClientMessage::Roll);
+            world.send(player, ClientMessage::Decline);
+        }
+        let mut messages = players[0].read().into_iter();
+        let is_auction = |m| {
+            matches!(m, ServerMessage::GameUpdated { state, .. }
+                if matches!(state.phase, Phase::Auction { .. }))
+        };
+        if messages.any(is_auction) {
+            for player in &mut players {
+                player.read();
+            }
+            return players;
+        }
+    }
+    panic!("nobody landed on anything");
+}
+
+#[test]
+fn an_auction_nobody_bids_in_ends_by_itself() {
+    let mut world = World::new();
+    let [mut ann, _bob] = start_auction(&world);
+    world.wait(limits().auction - Duration::from_millis(1));
+    assert_eq!(ann.read(), []);
+    world.wait(Duration::from_millis(1));
+    let events = ann.events();
+    assert!(matches!(events[0], GameEvent::AuctionFailed { .. }));
+    assert!(matches!(events[1], GameEvent::TurnStarted { .. }));
+}
+
+#[test]
+fn every_bid_leaves_enough_time_to_answer() {
+    let mut world = World::new();
+    let [ann, mut bob, cid] = start_auction(&world);
+    // An early bid doesn't shorten the auction.
+    world.send(&ann, ClientMessage::Bid { amount: 10 });
+    assert_eq!(
+        bob.state().time_left_ms,
+        limits().auction.as_millis() as u64
+    );
+    world.wait(limits().auction - Duration::from_millis(1));
+    world.send(&cid, ClientMessage::Bid { amount: 20 });
+    assert_eq!(bob.state().time_left_ms, limits().bid.as_millis() as u64);
+    world.wait(limits().bid);
+    let winner = cid.client.id;
+    let events = bob.events();
+    assert!(matches!(
+        events[0],
+        GameEvent::AuctionWon { player, amount: 20, .. } if player == winner
+    ));
+}
+
+#[test]
+fn a_trade_leaves_enough_time_to_answer() {
+    let mut world = World::new();
+    let [ann, mut bob] = world.start_game();
+    world.wait(limits().turn - Duration::from_millis(1));
+    let give = TradeItems {
+        money: 100,
+        ..Default::default()
+    };
+    let offer = ClientMessage::OfferTrade {
+        to: bob.client.id,
+        give,
+        take: TradeItems::default(),
+    };
+    world.send(&ann, offer);
+    let state = bob.state();
+    assert_eq!(state.time_left_ms, limits().trade.as_millis() as u64);
+    let id = state.trade.unwrap().id;
+    world.send(&bob, ClientMessage::AnswerTrade { id, accept: true });
+    let state = bob.state();
+    assert_eq!(state.trade, None);
+    assert_eq!(state.player(bob.client.id).unwrap().money, 1600);
+    assert_eq!(state.player(ann.client.id).unwrap().money, 1400);
+}
+
 /// Two players whose game ended with a bankruptcy, so that both are still here.
 fn finished_game(world: &World) -> [Player; 2] {
     let [mut rich, mut poor] = world.start_game();
@@ -460,6 +547,9 @@ fn finished_game(world: &World) -> [Player; 2] {
         for player in [&rich, &poor] {
             world.send(player, ClientMessage::Roll);
             world.send(player, ClientMessage::Decline);
+        }
+        for player in [&rich, &poor] {
+            world.send(player, ClientMessage::PassAuction);
         }
         rich.read();
         let is_over = |m: &ServerMessage| matches!(m, ServerMessage::RematchStatus { .. });

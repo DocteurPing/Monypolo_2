@@ -1,9 +1,8 @@
 use crate::game_state::{handle_message_in_game, GamesState};
 use crate::ui::toast::ToastCount;
 use async_channel::{unbounded, Receiver, Sender};
-use bevy::prelude::{
-    AssetServer, Commands, Deref, DerefMut, Query, Res, ResMut, Resource, Transform,
-};
+use bevy::prelude::{Assets, Commands, Deref, DerefMut, Mesh, Query, ResMut, Resource, Transform};
+use bevy::sprite_render::ColorMaterial;
 use shared::action::{Action, PlayerAction};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -99,7 +98,8 @@ pub(crate) fn receive_message(
     receiver: ResMut<MessageReceiver>,
     mut game_state: ResMut<GamesState>,
     mut commands: Commands,
-    asset_server: Res<AssetServer>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
     transforms: Query<&mut Transform>,
     toast_count: ResMut<ToastCount>,
 ) {
@@ -111,7 +111,8 @@ pub(crate) fn receive_message(
             &message,
             &mut game_state,
             &mut commands,
-            &asset_server,
+            &mut meshes,
+            &mut materials,
             transforms,
             toast_count,
         );

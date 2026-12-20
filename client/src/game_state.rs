@@ -1,10 +1,11 @@
 use crate::screens::board::{
-    add_player_banner, convert_pos_to_coords, generate_positions, spawn_players,
+    convert_pos_to_coords, mark_property_owner, spawn_players, token_offset, TilePulse, TokenMove,
 };
 use crate::ui::buttons::spawn_buy_buttons;
-use crate::ui::toast::{spawn_toast, ToastCount};
+use crate::ui::scoreboard::spawn_player_panel;
+use crate::ui::toast::{spawn_toast, ToastCount, ToastKind};
 use bevy::prelude::*;
-use bevy::utils::default;
+use bevy::sprite_render::ColorMaterial;
 use shared::action::{Action, BuyPropertyData, PlayerAction, PlayerIdentifyData};
 use shared::board::Tile::{Property, Railroad, Utility};
 use shared::maps::map1::MAP1;
@@ -25,24 +26,28 @@ pub(crate) struct Player {
 #[derive(Resource, Debug)]
 pub(crate) struct GamesState {
     pub(crate) id: Uuid,
+    pub(crate) local_name: String,
     pub(crate) players: HashMap<Uuid, Player>,
     pub(crate) player_turn: Uuid,
     pub(crate) board: Vec<shared::board::Tile>,
     pub(crate) board_entity: Vec<Entity>,
     pub(crate) can_roll: bool,
     pub(crate) buy_button_node_id: Option<Entity>,
+    pub(crate) last_dice: Option<(u8, u8)>,
 }
 
 impl Default for GamesState {
     fn default() -> Self {
         GamesState {
             id: Uuid::nil(),
+            local_name: String::new(),
             players: HashMap::new(),
             player_turn: Uuid::new_v4(),
             board: MAP1.clone(),
             board_entity: vec![],
             can_roll: false,
             buy_button_node_id: None,
+            last_dice: None,
         }
     }
 }
@@ -51,14 +56,15 @@ pub(crate) fn handle_message_in_game(
     message: &str,
     state: &mut GamesState,
     commands: &mut Commands,
-    asset_server: &Res<AssetServer>,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<ColorMaterial>,
     mut transforms: Query<&mut Transform>,
     toast_count: ResMut<ToastCount>,
 ) {
     let action: PlayerAction = serde_json::from_str(message).unwrap();
     match action.action_type {
         Action::GameStart => {
-            start_game(state, action, commands, asset_server, toast_count);
+            start_game(state, action, commands, meshes, materials, toast_count);
         }
         Action::PlayerTurn => {
             start_player_turn(state, commands, toast_count, action);
@@ -70,6 +76,7 @@ pub(crate) fn handle_message_in_game(
         Action::Move => {
             move_player(
                 state,
+                commands,
                 &mut transforms,
                 action.data.unwrap().parse::<usize>().unwrap(),
             );
@@ -81,7 +88,7 @@ pub(crate) fn handle_message_in_game(
             ask_buy_property(state, commands, action);
         }
         Action::BuyProperty => {
-            buy_property(state, commands, action, asset_server, toast_count);
+            buy_property(state, commands, meshes, materials, action, toast_count);
         }
         Action::GoToJail => {
             send_to_jail(state, commands, &mut transforms, toast_count);
@@ -120,6 +127,7 @@ fn skip_buy_property(
             "{} skipped buying the property!",
             state.players.get(&state.player_turn).unwrap().name
         ),
+        ToastKind::Info,
         2.0,
         toast_count,
     );
@@ -143,6 +151,7 @@ fn pay_tax(
             state.players.get(&state.player_turn).unwrap().name,
             data.amount
         ),
+        ToastKind::Warning,
         2.0,
         toast_count,
     );
@@ -156,6 +165,7 @@ fn show_roll_data(
 ) {
     let data = serde_json::from_str::<shared::action::DiceRollData>(&action.data.unwrap()).unwrap();
     log::debug!("Player rolled {} and {}", data.dice1, data.dice2);
+    state.last_dice = Some((data.dice1, data.dice2));
     spawn_toast(
         commands,
         format!(
@@ -164,6 +174,7 @@ fn show_roll_data(
             data.dice1,
             data.dice2
         ),
+        ToastKind::Info,
         2.0,
         toast_count,
     );
@@ -192,6 +203,7 @@ fn move_to_go_tile(
             state.players.get(&state.player_turn).unwrap().name,
             data.amount
         ),
+        ToastKind::Success,
         2.0,
         toast_count,
     );
@@ -208,7 +220,7 @@ fn send_to_jail(
         .iter()
         .position(|tile| matches!(tile, shared::board::Tile::Jail))
         .unwrap();
-    move_player(state, transforms, jail_pos);
+    move_player(state, commands, transforms, jail_pos);
     state
         .players
         .get_mut(&state.player_turn)
@@ -221,6 +233,7 @@ fn send_to_jail(
             "{} is going to jail!",
             state.players.get(&state.player_turn).unwrap().name
         ),
+        ToastKind::Danger,
         2.0,
         toast_count,
     );
@@ -234,7 +247,13 @@ fn ask_buy_property(state: &mut GamesState, commands: &mut Commands, action: Pla
         buy_property_data.position
     );
     if buy_property_data.player == state.id {
-        spawn_buy_buttons(commands, state);
+        let (title, price) = match &state.board[buy_property_data.position as usize] {
+            Property { name, costs, .. } => (name.clone(), costs[0]),
+            Railroad { cost, .. } => ("Railroad".to_owned(), *cost),
+            Utility { cost, .. } => ("Utility".to_owned(), *cost),
+            _ => ("Property".to_owned(), 0),
+        };
+        spawn_buy_buttons(commands, state, title, price);
     }
 }
 
@@ -262,6 +281,7 @@ fn pay_rent(
             rent_price,
             state.players.get(&data.owner).unwrap().name
         ),
+        ToastKind::Warning,
         2.0,
         toast_count,
     );
@@ -281,6 +301,7 @@ fn set_player_bankrupt(
     spawn_toast(
         commands,
         format!("{} is bankrupt!", player.name),
+        ToastKind::Danger,
         2.0,
         toast_count,
     );
@@ -300,6 +321,7 @@ fn end_game(
     spawn_toast(
         commands,
         format!("Game over! The winner is {}", winner.name),
+        ToastKind::Success,
         20.0,
         toast_count,
     );
@@ -320,6 +342,7 @@ fn start_player_turn(
             "{} turns!",
             state.players.get(&state.player_turn).unwrap().name
         ),
+        ToastKind::Info,
         2.0,
         toast_count,
     );
@@ -328,8 +351,9 @@ fn start_player_turn(
 fn buy_property(
     state: &mut GamesState,
     commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<ColorMaterial>,
     action: PlayerAction,
-    asset_server: &Res<AssetServer>,
     toast_count: ResMut<ToastCount>,
 ) {
     let buy_property_data: BuyPropertyData =
@@ -361,13 +385,19 @@ fn buy_property(
             "{} bought the property!",
             state.players.get(&state.player_turn).unwrap().name
         ),
+        ToastKind::Success,
         2.0,
         toast_count,
     );
-    add_player_banner(commands, asset_server, state);
+    mark_property_owner(commands, meshes, materials, state);
 }
 
-fn move_player(state: &mut GamesState, transforms: &mut Query<&mut Transform>, roll: usize) {
+fn move_player(
+    state: &mut GamesState,
+    commands: &mut Commands,
+    transforms: &mut Query<&mut Transform>,
+    roll: usize,
+) {
     log::debug!("uuid: {:?}", state.player_turn);
     state.players.get_mut(&state.player_turn).unwrap().position = roll;
     log::debug!(
@@ -375,17 +405,18 @@ fn move_player(state: &mut GamesState, transforms: &mut Query<&mut Transform>, r
         state.players.get(&state.player_turn).unwrap().position,
         state.board[state.players.get(&state.player_turn).unwrap().position]
     );
-    // Get player and move it
-    let position = generate_positions();
-    log::debug!("Position x: {:?}", position[roll].0);
-    log::debug!("Position y: {:?}", position[roll].1);
+
+    let player = state.players.get(&state.player_turn).unwrap();
+    let entity = player.entity;
+    let offset = token_offset(player.player_number);
+    let start = transforms.get(entity).unwrap().translation;
     let pos = convert_pos_to_coords(roll);
-    *transforms
-        .get_mut(state.players.get(&state.player_turn).unwrap().entity)
-        .unwrap() = Transform {
-        translation: Vec3::new(pos.0, pos.1, 32f32),
-        ..default()
-    };
+    let end = Vec3::new(pos.0 + offset.x, pos.1 + offset.y, 32f32);
+    commands.entity(entity).insert(TokenMove::new(start, end));
+    commands
+        .entity(state.board_entity[roll])
+        .insert(TilePulse::new());
+
     state.can_roll = false;
 }
 
@@ -393,7 +424,8 @@ fn start_game(
     state: &mut GamesState,
     action: PlayerAction,
     commands: &mut Commands,
-    asset_server: &Res<AssetServer>,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<ColorMaterial>,
     toast_count: ResMut<ToastCount>,
 ) {
     let data = action.data.unwrap();
@@ -405,6 +437,13 @@ fn start_game(
     for data in players_data.clone() {
         log::debug!("Player {} joined the game", data.id);
     }
-    spawn_players(commands, asset_server, players_data, state);
-    spawn_toast(commands, "Game started!".to_string(), 2.0, toast_count);
+    spawn_players(commands, meshes, materials, players_data, state);
+    spawn_player_panel(commands, state);
+    spawn_toast(
+        commands,
+        "Game started!".to_string(),
+        ToastKind::Success,
+        2.0,
+        toast_count,
+    );
 }

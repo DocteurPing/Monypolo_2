@@ -42,3 +42,34 @@ pub enum Tile {
         price: u32,
     },
 }
+
+impl Tile {
+    /// What it costs to buy this tile, or `None` if it can't be bought.
+    pub fn price(&self) -> Option<u32> {
+        match self {
+            Tile::Property { costs, .. } => costs.first().copied(),
+            Tile::Railroad { cost, .. } | Tile::Utility { cost, .. } => Some(*cost),
+            _ => None,
+        }
+    }
+
+    /// Who owns this tile, or `None` if it is unowned or can't be owned.
+    pub fn owner(&self) -> Option<Uuid> {
+        match self {
+            Tile::Property { owner, .. }
+            | Tile::Railroad { owner, .. }
+            | Tile::Utility { owner, .. } => *owner,
+            _ => None,
+        }
+    }
+
+    /// Changes the owner. Does nothing on tiles that can't be owned.
+    pub fn set_owner(&mut self, new_owner: Option<Uuid>) {
+        if let Tile::Property { owner, .. }
+        | Tile::Railroad { owner, .. }
+        | Tile::Utility { owner, .. } = self
+        {
+            *owner = new_owner;
+        }
+    }
+}

@@ -1,12 +1,9 @@
 use crate::communication::MessageSender;
 use crate::game_state::GamesState;
-use bevy::color::Color;
+use crate::ui::theme;
 use bevy::prelude::*;
 use bevy::tasks::AsyncComputeTaskPool;
 use shared::action::{Action, PlayerAction};
-
-const NORMAL_BUTTON: Color = Color::srgb(0.15, 0.15, 0.15);
-const PRESSED_BUTTON: Color = Color::srgb(0.25, 0.25, 0.25);
 
 const BUY_BUTTON: &str = "Buy";
 const SKIP_BUTTON: &str = "Skip";
@@ -14,38 +11,23 @@ const SKIP_BUTTON: &str = "Skip";
 #[derive(Component)]
 pub(crate) struct BuyButton;
 
-fn default_button(
-    name: &str,
-) -> (
-    Button,
-    Node,
-    BorderColor,
-    BorderRadius,
-    BackgroundColor,
-    Name,
-    BuyButton,
-) {
+fn default_button(name: &str) -> impl Bundle {
     (
-        Button,
-        Node {
-            width: Val::Px(150.0),
-            height: Val::Px(65.0),
-            border: UiRect::all(Val::Px(5.0)),
-            // horizontally center child text
-            justify_content: JustifyContent::Center,
-            // vertically center child text
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        BorderColor(Color::BLACK),
-        BorderRadius::MAX,
-        BackgroundColor(NORMAL_BUTTON),
+        theme::button_bundle(150.0, 65.0),
         Name::new(name.to_string()),
         BuyButton,
     )
 }
 
-pub(crate) fn spawn_buy_buttons(commands: &mut Commands, games_state: &mut GamesState) {
+/// Spawns a modal-style prompt showing the property being offered (`title`,
+/// `price`) alongside the Buy/Skip buttons, so the player can see what
+/// they're deciding on instead of two bare unlabeled buttons.
+pub(crate) fn spawn_buy_buttons(
+    commands: &mut Commands,
+    games_state: &mut GamesState,
+    title: String,
+    price: u32,
+) {
     games_state.buy_button_node_id = Some(
         commands
             .spawn(Node {
@@ -57,13 +39,46 @@ pub(crate) fn spawn_buy_buttons(commands: &mut Commands, games_state: &mut Games
             })
             .with_children(|parent| {
                 parent
-                    .spawn(default_button(BUY_BUTTON))
-                    .with_child((Text::new(BUY_BUTTON), TextColor(Color::srgb(0.9, 0.9, 0.9))));
-
-                parent.spawn(default_button(SKIP_BUTTON)).with_child((
-                    Text::new(SKIP_BUTTON),
-                    TextColor(Color::srgb(0.9, 0.9, 0.9)),
-                ));
+                    .spawn((
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Center,
+                            padding: UiRect::all(Val::Px(theme::SPACING_LG)),
+                            border: UiRect::all(Val::Px(theme::PANEL_BORDER_WIDTH)),
+                            border_radius: theme::panel_radius(),
+                            row_gap: Val::Px(theme::SPACING_MD),
+                            ..default()
+                        },
+                        theme::panel_style(),
+                    ))
+                    .with_children(|panel| {
+                        panel.spawn((
+                            Text::new(title),
+                            theme::heading_font(26.0),
+                            TextColor(theme::COLOR_TEXT_PRIMARY),
+                        ));
+                        panel.spawn((
+                            Text::new(format!("Price: ${price}")),
+                            theme::body_font(18.0),
+                            TextColor(theme::COLOR_TEXT_SECONDARY),
+                        ));
+                        panel
+                            .spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                column_gap: Val::Px(theme::SPACING_MD),
+                                ..default()
+                            })
+                            .with_children(|row| {
+                                row.spawn(default_button(BUY_BUTTON)).with_child((
+                                    Text::new(BUY_BUTTON),
+                                    TextColor(theme::COLOR_TEXT_PRIMARY),
+                                ));
+                                row.spawn(default_button(SKIP_BUTTON)).with_child((
+                                    Text::new(SKIP_BUTTON),
+                                    TextColor(theme::COLOR_TEXT_PRIMARY),
+                                ));
+                            });
+                    });
             })
             .id(),
     );
@@ -71,7 +86,7 @@ pub(crate) fn spawn_buy_buttons(commands: &mut Commands, games_state: &mut Games
 
 pub(crate) fn remove_buy_buttons(mut commands: Commands, games_state: Res<GamesState>) {
     if let Some(node_id) = games_state.buy_button_node_id {
-        commands.entity(node_id).despawn_recursive();
+        commands.entity(node_id).despawn();
     }
 }
 
@@ -94,8 +109,8 @@ pub(crate) fn button_system(
     for (interaction, mut color, mut border_color, children) in &mut interaction_query {
         let text = text_query.get(children[0]).unwrap();
         if *interaction == Interaction::Pressed {
-            *color = PRESSED_BUTTON.into();
-            border_color.0 = Color::WHITE;
+            *color = theme::BUTTON_PRESSED.into();
+            *border_color = BorderColor::all(theme::COLOR_ACCENT_HOVER);
             let sender = sender.clone();
             let task_pool = AsyncComputeTaskPool::get();
             let action = if **text == BUY_BUTTON {

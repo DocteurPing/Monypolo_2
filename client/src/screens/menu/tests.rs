@@ -3,7 +3,7 @@ use crate::screens::GameStateEnum;
 use crate::test_client::Client;
 use bevy::input::keyboard::Key;
 use bevy::prelude::*;
-use shared::protocol::{ClientMessage, PROTOCOL_VERSION};
+use shared::protocol::{ClientMessage, Rejection, ServerMessage, PROTOCOL_VERSION};
 
 fn type_name(client: &mut Client, name: &str) {
     for c in name.chars() {
@@ -78,4 +78,52 @@ fn joining_needs_a_connection() {
     assert_eq!(client.sent(), []);
     assert_eq!(client.screen(), GameStateEnum::Menu);
     assert!(client.shows("There is no connection to the server"));
+}
+
+#[test]
+fn a_code_is_confirmed_with_enter_or_the_button() {
+    let mut client = Client::new();
+    let join = ClientMessage::JoinRoom {
+        code: "K7QMX".to_owned(),
+    };
+    type_name(&mut client, "k7qmx");
+    client.press(KeyCode::Enter, Key::Enter);
+    assert_eq!(client.sent(), std::slice::from_ref(&join));
+    client.click("Join");
+    client.click("Create private game");
+    client.click("Join game");
+    assert_eq!(client.sent(), [], "the server has to answer first");
+
+    // What was wrong is shown in the menu, where the code can be corrected.
+    for (reason, text) in [
+        (Rejection::NoSuchRoom, "There is no game with this code"),
+        (Rejection::RoomFull, "This game is full (6 players)"),
+        (Rejection::RoomStarted, "This game has already started"),
+    ] {
+        client.receive(ServerMessage::Rejected { reason });
+        assert_eq!(client.screen(), GameStateEnum::Menu);
+        assert!(client.shows(text), "{text}");
+        client.click("Join");
+        assert!(!client.shows(text), "{text}");
+        assert_eq!(client.sent(), std::slice::from_ref(&join));
+    }
+}
+
+#[test]
+fn a_code_has_to_be_complete() {
+    let mut client = Client::new();
+    client.press(KeyCode::Enter, Key::Enter);
+    assert!(client.shows("Or enter a friend's code"));
+    type_name(&mut client, "k7q");
+    client.click("Join");
+    assert!(client.shows("A code has 5 characters"));
+    assert_eq!(client.sent(), []);
+}
+
+#[test]
+fn a_private_game_can_be_created() {
+    let mut client = Client::new();
+    client.click("Create private game");
+    assert_eq!(client.sent(), [ClientMessage::CreateRoom]);
+    assert_eq!(client.screen(), GameStateEnum::Menu);
 }

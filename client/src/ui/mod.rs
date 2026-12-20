@@ -4,6 +4,7 @@ pub(crate) mod buttons;
 pub(crate) mod event_log;
 pub(crate) mod fonts;
 pub(crate) mod live;
+pub(crate) mod room_panel;
 pub(crate) mod scoreboard;
 pub(crate) mod theme;
 pub(crate) mod tile_card;

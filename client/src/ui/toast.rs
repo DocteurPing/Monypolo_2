@@ -104,3 +104,6 @@ pub(crate) fn update_toasts(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

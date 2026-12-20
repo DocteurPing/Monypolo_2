@@ -1,23 +1,40 @@
 //! The client without a window, for tests: server messages, clicks and keys go
 //! in, entities and messages to the server come out.
 
-use crate::communication::{MessageSender, NetworkEvent, NetworkReceiver};
+use crate::app::{add_game, window};
+use crate::communication::{start_network, MessageSender, NetworkEvent, NetworkReceiver};
 use crate::game_state::GamesState;
-use crate::screens::{board, menu, GameStateEnum};
-use crate::ui::live::live_plugin;
+use crate::screens::GameStateEnum;
 use crate::ui::tile_card::tile_click_system;
-use crate::ui::toast::ToastCount;
+use bevy::app::{PluginsState, TerminalCtrlCHandlerPlugin};
+use bevy::audio::AudioPlugin;
+use bevy::camera::RenderTarget;
+use bevy::gilrs::GilrsPlugin;
 use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::mouse::MouseButtonInput;
 use bevy::input::{ButtonState, InputPlugin};
+use bevy::log::LogPlugin;
 use bevy::prelude::*;
+use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::settings::WgpuSettings;
+use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured};
+use bevy::render::RenderPlugin;
 use bevy::state::app::StatesPlugin;
+use bevy::tasks::tick_global_task_pools_on_main_thread;
 use bevy::text::TextIterScratch;
 use bevy::time::TimeUpdateStrategy;
+use bevy::ui::UiGlobalTransform;
+use bevy::window::{WindowResized, WindowResolution};
+use bevy::winit::WinitPlugin;
 use shared::maps::map1::MAP1;
 use shared::protocol::{ClientMessage, GameSnapshot, Phase, PlayerSnapshot, ServerMessage};
 use std::time::Duration;
 use uuid::Uuid;
 
+/// The size of the window.
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 720;
 const FRAME: Duration = Duration::from_millis(50);
 
 pub(crate) struct Client {
@@ -31,8 +48,31 @@ pub(crate) struct Client {
 impl Client {
     /// In the menu, and not known to the server yet.
     pub(crate) fn nameless() -> Self {
-        let (server, receiver) = async_channel::unbounded();
-        let (sender, sent) = async_channel::unbounded();
+        Client::start(Client::app())
+    }
+
+    /// Like [`Client::nameless`], but with a connection to a real server. It has
+    /// to be given the time to answer.
+    pub(crate) fn connected_to(address: String) -> Self {
+        let mut app = Client::app();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        let (receiver, sender) = start_network(address);
+        add_game(&mut app, receiver, sender);
+        app.update();
+        // Nobody plays the server here.
+        let (server, _) = async_channel::unbounded();
+        let (_, sent) = async_channel::unbounded();
+        Client {
+            app,
+            server,
+            sent,
+            me: Uuid::nil(),
+            other: Uuid::nil(),
+        }
+    }
+
+    /// The least that the game needs to run.
+    fn app() -> App {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
@@ -43,15 +83,91 @@ impl Client {
         .init_asset::<Font>()
         .init_asset::<Mesh>()
         .init_asset::<ColorMaterial>()
-        .init_state::<GameStateEnum>()
-        .init_resource::<GamesState>()
-        .init_resource::<ToastCount>()
         .init_resource::<UiScale>()
-        .init_resource::<TextIterScratch>()
-        .insert_resource(TimeUpdateStrategy::ManualDuration(FRAME))
-        .insert_resource(NetworkReceiver(receiver))
-        .insert_resource(MessageSender(sender))
-        .add_plugins((live_plugin, menu::menu_plugin, board::game_plugin));
+        .init_resource::<TextIterScratch>();
+        app
+    }
+
+    /// Like [`Client::nameless`], but with everything that players get: there is
+    /// a window with a layout and a mouse. It is slower, and only exists in
+    /// memory: nothing is drawn, so it needs neither a screen nor a graphics card.
+    pub(crate) fn in_window() -> Self {
+        Client::with_graphics(WgpuSettings {
+            backends: None,
+            ..default()
+        })
+    }
+
+    /// Like [`Client::in_window`], but it is possible to take pictures. This
+    /// needs a graphics driver.
+    pub(crate) fn with_pictures() -> Self {
+        Client::with_graphics(WgpuSettings::default())
+    }
+
+    /// What the player sees now. The mouse does nothing any more after this.
+    pub(crate) fn take_picture(&mut self) -> Image {
+        let world = self.app.world_mut();
+        let format = TextureFormat::Rgba8UnormSrgb;
+        let image = Image::new_target_texture(WIDTH, HEIGHT, format, None);
+        let image = world.resource_mut::<Assets<Image>>().add(image);
+        let mut cameras = world.query_filtered::<Entity, With<Camera2d>>();
+        let camera = cameras.single(world).unwrap();
+        let target = RenderTarget::Image(image.clone().into());
+        // The interface is only drawn for windows otherwise.
+        world.entity_mut(camera).insert((target, IsDefaultUiCamera));
+        self.frames(2);
+
+        let (sender, pictures) = std::sync::mpsc::channel();
+        let world = self.app.world_mut();
+        let save = move |picture: On<ScreenshotCaptured>| {
+            sender.send(picture.image.clone()).unwrap();
+        };
+        world.spawn(Screenshot::image(image)).observe(save);
+        for _ in 0..100 {
+            self.app.update();
+            if let Ok(picture) = pictures.try_recv() {
+                return picture;
+            }
+        }
+        panic!("the picture was never taken");
+    }
+
+    fn with_graphics(settings: WgpuSettings) -> Self {
+        let mut window_plugin = window();
+        let window = window_plugin.primary_window.as_mut().unwrap();
+        window.resolution = WindowResolution::new(WIDTH, HEIGHT);
+        let mut app = App::new();
+        app.add_plugins(
+            DefaultPlugins
+                .set(window_plugin)
+                .set(RenderPlugin {
+                    render_creation: settings.into(),
+                    // Otherwise things are missing until their shader is ready.
+                    synchronous_pipeline_compilation: true,
+                    ..default()
+                })
+                // Draws every frame right away instead of one later.
+                .disable::<PipelinedRenderingPlugin>()
+                .disable::<WinitPlugin>()
+                .disable::<AudioPlugin>()
+                .disable::<GilrsPlugin>()
+                // These can only be set up once per process.
+                .disable::<LogPlugin>()
+                .disable::<TerminalCtrlCHandlerPlugin>(),
+        );
+        Client::start(app)
+    }
+
+    fn start(mut app: App) -> Self {
+        let (server, receiver) = async_channel::unbounded();
+        let (sender, sent) = async_channel::unbounded();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        add_game(&mut app, NetworkReceiver(receiver), MessageSender(sender));
+        while app.plugins_state() == PluginsState::Adding {
+            tick_global_task_pools_on_main_thread(); // Until there are graphics.
+        }
+        app.finish();
+        app.cleanup();
         app.update();
         Client {
             app,
@@ -172,6 +288,12 @@ impl Client {
             .find(|(entity, name)| name.as_str() == label && is_shown(world, *entity))
             .map(|(entity, _)| entity)
             .unwrap_or_else(|| panic!("there is no button {label:?}"));
+        if self.has_window() {
+            let place = self.app.world().get::<UiGlobalTransform>(button);
+            let center = place.unwrap().translation;
+            self.click_at(center);
+            return;
+        }
         for interaction in [Interaction::Pressed, Interaction::None] {
             if let Ok(mut entity) = self.app.world_mut().get_entity_mut(button) {
                 entity.insert(interaction);
@@ -183,6 +305,11 @@ impl Client {
     /// Clicks a tile of the board. Without a window there is no mouse, so it is
     /// put there for the one system that looks for it.
     pub(crate) fn click_tile(&mut self, position: usize) {
+        if self.has_window() {
+            let center = self.tile_on_screen(position);
+            self.click_at(center);
+            return;
+        }
         let world = self.app.world_mut();
         world.resource_mut::<GamesState>().hovered_tile = Some(position);
         world
@@ -194,12 +321,82 @@ impl Client {
         self.frames(2);
     }
 
-    /// Whether there is a button with this name on screen.
-    pub(crate) fn has_button(&mut self, name: &str) -> bool {
+    fn has_window(&mut self) -> bool {
+        let world = self.app.world_mut();
+        world.query::<&Window>().iter(world).next().is_some()
+    }
+
+    /// Does what happens when the player changes the size of the window.
+    pub(crate) fn resize(&mut self, width: u32, height: u32) {
+        let world = self.app.world_mut();
+        let mut windows = world.query::<(Entity, &mut Window)>();
+        let (window, mut settings) = windows.single_mut(world).unwrap();
+        let (width, height) = (width as f32, height as f32);
+        settings.resolution.set(width, height);
+        world.write_message(WindowResized {
+            window,
+            width,
+            height,
+        });
+        self.frames(3);
+    }
+
+    /// Where the middle of a tile is in the window.
+    pub(crate) fn tile_on_screen(&mut self, position: usize) -> Vec2 {
+        let world = self.app.world_mut();
+        let name = format!("Tile_{position}");
+        let mut tiles = world.query::<(&Name, &GlobalTransform)>();
+        let tile = tiles.iter(world).find(|(n, _)| n.as_str() == name);
+        let center = tile.expect("there is no such tile").1.translation();
+        let mut cameras = world.query::<(&Camera, &GlobalTransform)>();
+        let (camera, view) = cameras.single(world).unwrap();
+        camera.world_to_viewport(view, center).unwrap()
+    }
+
+    /// Moves the mouse to this point in the window.
+    pub(crate) fn point_at(&mut self, point: Vec2) {
+        let world = self.app.world_mut();
+        let mut window = world.query::<&mut Window>().single_mut(world).unwrap();
+        window.set_cursor_position(Some(point));
+        self.frames(2);
+    }
+
+    /// Clicks at this point in the window, and takes the mouse away again.
+    pub(crate) fn click_at(&mut self, point: Vec2) {
+        self.point_at(point);
+        let world = self.app.world_mut();
+        let mut windows = world.query_filtered::<Entity, With<Window>>();
+        let window = windows.single(world).unwrap();
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            let button = MouseButton::Left;
+            let click = MouseButtonInput {
+                button,
+                state,
+                window,
+            };
+            self.app.world_mut().write_message(click);
+            self.frames(2);
+        }
+        let world = self.app.world_mut();
+        let mut window = world.query::<&mut Window>().single_mut(world).unwrap();
+        window.set_cursor_position(None);
+        self.frames(2);
+    }
+
+    /// The names of all buttons on screen.
+    pub(crate) fn buttons(&mut self) -> Vec<String> {
         let world = self.app.world_mut();
         let mut buttons = world.query_filtered::<(Entity, &Name), With<Button>>();
-        let mut buttons = buttons.iter(world);
-        buttons.any(|(entity, n)| n.as_str() == name && is_shown(world, entity))
+        buttons
+            .iter(world)
+            .filter(|(entity, _)| is_shown(world, *entity))
+            .map(|(_, name)| name.to_string())
+            .collect()
+    }
+
+    /// Whether there is a button with this name on screen.
+    pub(crate) fn has_button(&mut self, name: &str) -> bool {
+        self.buttons().iter().any(|button| button == name)
     }
 
     /// The texts of the interface that are on screen.
@@ -226,7 +423,7 @@ impl Client {
 }
 
 /// Whether neither the node nor anything it is in is hidden.
-fn is_shown(world: &World, entity: Entity) -> bool {
+pub(crate) fn is_shown(world: &World, entity: Entity) -> bool {
     let is_hidden = world
         .get::<Node>(entity)
         .is_some_and(|node| node.display == Display::None);

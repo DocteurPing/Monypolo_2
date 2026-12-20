@@ -5,14 +5,28 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+# A new push to a pull request makes the checks of the last one pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
+  # Enough to see where a test failed, and much smaller.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  test:
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install Bevy Linux dependencies
         run: |
@@ -21,12 +35,63 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: cargo test
-        run: cargo test --workspace
+      - name: Check the formatting
+        run: cargo fmt --all --check
 
-      - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Lint the development build
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # It leaves out some code, and may then have unused leftovers.
+      - name: Lint the release build
+        run: cargo clippy --workspace --all-targets --locked --release -- -D warnings
+
+      - name: Lint the scripts
+        run: shellcheck scripts/*.sh
+
+      - name: Lint the workflows
+        uses: docker://rhysd/actionlint:1.7.12
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      # Show every system that has a problem, not only the first one.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # With a graphics driver that needs no graphics card, to draw pictures.
+      - name: Install Bevy Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev pkg-config \
+            libvulkan1 mesa-vulkan-drivers
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run the tests
+        run: cargo test --workspace --locked
+
+      - name: Draw every screen
+        if: runner.os == 'Linux'
+        run: cargo test -p client --locked pictures -- --ignored
+
+      # Also if something is wrong with them: that is when they help the most.
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux' && !cancelled()
+        with:
+          name: pictures
+          path: target/pictures
+          if-no-files-found: ignore

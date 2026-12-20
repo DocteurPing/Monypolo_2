@@ -1,16 +1,4 @@
-mod client;
-mod communication;
-mod room;
-mod rules;
-mod server_state;
-mod session;
-#[cfg(test)]
-mod test;
-
-use crate::communication::serve;
-use crate::server_state::ServerState;
 use shared::protocol::server_address;
-use std::sync::Arc;
 use tokio::net::TcpListener;
 
 #[tokio::main]
@@ -24,7 +12,11 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    // With port 0, only the system knows which one it is.
+    let address = listener
+        .local_addr()
+        .map_or(address, |address| address.to_string());
     println!("Server running on {address}");
 
-    serve(listener, Arc::new(ServerState::default())).await;
+    server::run(listener).await;
 }

@@ -20,6 +20,7 @@ const PIP_SIZE: f32 = 9.0;
 const BUTTON_SIZE: Vec2 = Vec2::new(150.0, 48.0);
 /// How much more than the highest bid the buttons offer.
 const RAISES: [u32; 3] = [MIN_RAISE, 50, 100];
+const SHORT_NAME: usize = 12;
 const CARD_WIDTH: f32 = 300.0;
 const TIMER_WIDTH: f32 = 240.0;
 /// From here on the timer is red.
@@ -271,6 +272,7 @@ fn spawn_drawn_card(panel: &mut ChildSpawnerCommands) {
                     }),
                     theme::body_font(12.0),
                     TextColor(theme::COLOR_TEXT_SECONDARY),
+                    TextLayout::justify(Justify::Center),
                 ));
                 card.spawn((
                     LiveText::new(|state| {
@@ -372,6 +374,16 @@ pub(crate) fn dice_system(
     }
 }
 
+/// The name, or its start if it is long: the headlines of trades are where the
+/// board has the least room.
+fn short_name(name: &str) -> String {
+    if name.chars().count() <= SHORT_NAME {
+        return name.to_owned();
+    }
+    let start: String = name.chars().take(SHORT_NAME - 1).collect();
+    format!("{}…", start.trim_end())
+}
+
 /// Whose turn it is, or what they have to decide.
 fn headline(state: &GamesState) -> Option<String> {
     let game = state.game.as_ref()?;
@@ -383,10 +395,10 @@ fn headline(state: &GamesState) -> Option<String> {
         (_, Phase::Auction { position, .. }) => {
             format!("Auction: {}", tile_name(game.board.get(*position)?))
         }
-        (Center::TradeOffer, _) => format!("Offer from {}", current.name),
+        (Center::TradeOffer, _) => format!("Offer from {}", short_name(&current.name)),
         (Center::TradeDraft, _) => {
             let partner = state.trade_draft.as_ref()?.partner;
-            format!("Trade with {}", player_name(game, partner))
+            format!("Trade with {}", short_name(player_name(game, partner)))
         }
         (_, Phase::AwaitingPayment { amount, creditor }) if is_mine => match creditor {
             Some(creditor) => format!("You owe {} ${amount}", player_name(game, *creditor)),
@@ -512,3 +524,6 @@ fn offered_tile(game: &GameSnapshot) -> Option<(&str, u32)> {
     let tile = game.board.get(position)?;
     Some((tile_name(tile), tile.price()?))
 }
+
+#[cfg(test)]
+mod tests;

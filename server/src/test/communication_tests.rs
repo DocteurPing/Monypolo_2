@@ -1,5 +1,8 @@
 use crate::communication::{handle_connection, serve};
 use crate::server_state::ServerState;
+use crate::test::chaos_tests::message;
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
 use shared::protocol::{
     decode, encode, ClientMessage, GameEvent, GameSnapshot, Phase, Rejection, ServerMessage,
     PROTOCOL_VERSION,
@@ -296,4 +299,35 @@ async fn a_player_who_stops_reading_is_disconnected() {
     };
     let finished = timeout(PATIENCE * 2, game).await;
     finished.expect("the stalled player was never disconnected");
+}
+
+#[tokio::test]
+async fn nonsense_never_breaks_the_server() {
+    let (address, state) = start_server().await;
+    let [mut current, mut other] = start_game(address).await;
+    let mut rng = StdRng::seed_from_u64(1);
+    for _ in 0..300 {
+        let mut client = connect(address).await;
+        if rng.random() {
+            client.hello(None).await;
+        }
+        let mut bytes = vec![];
+        for _ in 0..20 {
+            let message = message(&mut rng, &[current.id, client.id], &[]);
+            bytes.extend(encode(&message).into_bytes());
+        }
+        for _ in 0..rng.random_range(0..20) {
+            let place = rng.random_range(0..bytes.len());
+            match rng.random_range(0..3) {
+                0 => bytes[place] = rng.random(),
+                1 => drop(bytes.remove(place)),
+                _ => bytes.insert(place, b"\n\"{}[]0"[rng.random_range(0..7)]),
+            }
+        }
+        // The server may close the connection before it has read everything.
+        let _ = client.stream.write_all(&bytes).await;
+    }
+    current.send(&ClientMessage::Roll).await;
+    assert_eq!(current.next().await, other.next().await);
+    wait_for_counts(&state, (0, 1)).await;
 }

@@ -45,6 +45,7 @@ impl Game {
         self.spend(cost)?;
         let houses = self.board[position].houses() + 1;
         self.board[position].set_houses(houses);
+        self.withdraw_impossible_trade();
         Ok(vec![GameEvent::HouseBuilt {
             player,
             position,
@@ -86,6 +87,7 @@ impl Game {
         let cost = estate::lift_cost(&self.board, position, player)?;
         self.spend(cost)?;
         self.set_mortgaged(position, false);
+        self.withdraw_impossible_trade();
         Ok(vec![GameEvent::MortgageLifted {
             player,
             position,

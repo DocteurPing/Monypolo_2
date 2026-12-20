@@ -114,3 +114,31 @@ async fn a_server_message_can_arrive_in_pieces() {
         NetworkEvent::Received(message) if *message == ServerMessage::WaitingStopped
     ));
 }
+
+#[tokio::test]
+async fn damaged_messages_are_skipped() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (events, _sender) = start_network(listener.local_addr().unwrap().to_string());
+    let mut server = Connection::accept(&listener).await;
+    next(&events).await;
+    let nonsense = "\n{}\n{\"type\":\"from_the_future\"}\nhello\n";
+    server.writer.write_all(nonsense.as_bytes()).await.unwrap();
+    server.write(&ServerMessage::WaitingStopped).await;
+    assert!(matches!(
+        next(&events).await,
+        NetworkEvent::Received(message) if *message == ServerMessage::WaitingStopped
+    ));
+}
+
+#[tokio::test]
+async fn closing_the_game_ends_the_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (events, sender) = start_network(listener.local_addr().unwrap().to_string());
+    let mut server = Connection::accept(&listener).await;
+    next(&events).await;
+    drop((events, sender));
+    let line = timeout(PATIENCE, server.lines.next_line()).await;
+    assert_eq!(line.unwrap().unwrap(), None);
+    let again = timeout(RETRY_DELAY * 2, listener.accept()).await;
+    assert!(again.is_err(), "it doesn't come back");
+}

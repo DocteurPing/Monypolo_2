@@ -12,7 +12,7 @@ const LOG_HEIGHT: f32 = 176.0;
 
 /// Counted from the newest line, which is at the bottom.
 #[derive(Component)]
-pub(crate) struct LogLine(usize);
+pub(crate) struct LogLine(pub(crate) usize);
 
 pub(crate) fn spawn_event_log(hud: &mut ChildSpawnerCommands) {
     hud.spawn((

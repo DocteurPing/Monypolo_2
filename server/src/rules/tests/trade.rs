@@ -102,16 +102,41 @@ fn sets_with_houses_cannot_be_traded() {
 }
 
 #[test]
-fn a_trade_is_checked_again_when_it_is_accepted() {
-    let (mut game, [a, b]) = trading_game(&[]);
-    game.players[0].jail_turns = 3;
-    game.players[0].money = 100;
-    game.offer_trade(a, b, items(100, &[], 0), items(0, &[8], 0))
-        .unwrap();
-    game.pay_jail_fine(a).unwrap();
-    let id = trade_id(&game);
-    assert_eq!(game.answer_trade(b, id, true), Err(Rejection::InvalidTrade));
-    assert_eq!(game.players[0].money, 50);
+fn an_offer_is_withdrawn_once_the_player_has_spent_it() {
+    type Spend = fn(&mut Game, Uuid) -> Result<Vec<GameEvent>, Rejection>;
+    let (nothing, jail_card) = (items(0, &[], 0), items(0, &[], 1));
+    let ways: [(&str, TradeItems, Spend); 4] = [
+        ("the fine", items(1451, &[], 0), Game::pay_jail_fine),
+        ("the card", jail_card, Game::use_jail_card),
+        ("a house", items(0, &[6], 0), |game, player| {
+            game.build(player, 8)
+        }),
+        ("a mortgage", items(1451, &[], 0), |game, player| {
+            game.lift_mortgage(player, 15)
+        }),
+    ];
+    for (name, give, spend) in ways {
+        let (mut game, [a, b]) = trading_game(&[]);
+        own(&mut game, a, &[6, 8, 15, FAR_AWAY]);
+        game.board[15].deed_mut().unwrap().is_mortgaged = true;
+        game.players[0].jail_cards = vec![CardDeck::Chance];
+        game.players[0].jail_turns = 3;
+
+        // Something else is still possible afterwards.
+        let mut other = game.clone();
+        other
+            .offer_trade(a, b, items(10, &[], 0), nothing.clone())
+            .unwrap();
+        spend(&mut other, a).unwrap();
+        assert!(other.trade.is_some(), "{name}");
+
+        game.offer_trade(a, b, give, nothing.clone()).unwrap();
+        let id = trade_id(&game);
+        spend(&mut game, a).unwrap();
+        assert_eq!(game.trade, None, "{name}");
+        let answer = game.answer_trade(b, id, true);
+        assert_eq!(answer, Err(Rejection::NoSuchTrade), "{name}");
+    }
 }
 
 #[test]

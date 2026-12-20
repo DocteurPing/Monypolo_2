@@ -3,6 +3,7 @@
 
 mod communication;
 mod descriptions;
+mod display;
 mod game_state;
 mod helpers;
 #[cfg(debug_assertions)]
@@ -42,6 +43,7 @@ async fn main() {
         ..default()
     }))
     .add_plugins(fonts::font_plugin)
+    .add_plugins(display::display_plugin)
     .init_state::<GameStateEnum>()
     .insert_resource(GamesState::default())
     .insert_resource(receiver)

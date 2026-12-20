@@ -1,0 +1,68 @@
+use crate::communication::NetworkEvent;
+use crate::screens::GameStateEnum;
+use crate::test_client::Client;
+use bevy::input::keyboard::Key;
+use bevy::prelude::*;
+use shared::protocol::{ClientMessage, PROTOCOL_VERSION};
+
+fn type_name(client: &mut Client, name: &str) {
+    for c in name.chars() {
+        client.press(KeyCode::KeyA, Key::Character(c.to_string().into()));
+    }
+}
+
+fn hello(name: &str) -> ClientMessage {
+    ClientMessage::Hello {
+        protocol: PROTOCOL_VERSION,
+        name: name.to_owned(),
+        token: None,
+    }
+}
+
+#[test]
+fn a_name_is_confirmed_with_enter_or_the_button() {
+    let mut client = Client::nameless();
+    assert!(!client.shows("Join game"));
+    type_name(&mut client, "Ann");
+    client.press(KeyCode::Enter, Key::Enter);
+    assert_eq!(client.sent(), [hello("Ann")]);
+    // It can be changed until the server has accepted it.
+    type_name(&mut client, "a");
+    client.click("Set name");
+    assert_eq!(client.sent(), [hello("Anna")]);
+
+    client.welcome(client.me);
+    assert!(client.shows("Playing as Anna"));
+    assert!(!client.shows("Set name"));
+    client.press(KeyCode::Enter, Key::Enter);
+    assert_eq!(client.sent(), []);
+}
+
+#[test]
+fn a_name_is_needed() {
+    let mut client = Client::nameless();
+    client.click("Set name");
+    assert_eq!(client.sent(), []);
+    assert!(client.shows("Please enter a name of 1 to 20 characters"));
+}
+
+#[test]
+fn the_player_chooses_how_many_play() {
+    let mut client = Client::new();
+    client.click("4");
+    client.click("Join game");
+    assert_eq!(client.sent(), [ClientMessage::JoinQueue { players: 4 }]);
+    assert_eq!(client.screen(), GameStateEnum::Game);
+    assert!(client.shows("Waiting for other players..."));
+}
+
+#[test]
+fn joining_needs_a_connection() {
+    let mut client = Client::new();
+    client.network(NetworkEvent::Disconnected);
+    assert!(client.texts().iter().any(|t| t.starts_with("Connecting")));
+    client.click("Join game");
+    assert_eq!(client.sent(), []);
+    assert_eq!(client.screen(), GameStateEnum::Menu);
+    assert!(client.shows("There is no connection to the server"));
+}

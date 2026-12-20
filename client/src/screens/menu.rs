@@ -2,105 +2,68 @@ use crate::communication::MessageSender;
 use crate::game_state::GamesState;
 use crate::screens::GameStateEnum;
 use crate::tools::despawn_screen;
+use crate::ui::buttons::{spawn_button, ButtonKind};
+use crate::ui::live::{LiveText, ShownWhen};
 use crate::ui::theme;
 use crate::ui::toast::{spawn_toast, ToastCount, ToastKind};
 use bevy::{app::AppExit, prelude::*};
 use bevy_simple_text_input::{
-    TextInput, TextInputPlugin, TextInputTextColor, TextInputTextFont, TextInputValue,
+    TextInput, TextInputPlugin, TextInputSettings, TextInputSubmitMessage, TextInputTextColor,
+    TextInputTextFont, TextInputValue,
 };
-use shared::protocol::{clean_name, ClientMessage, MAX_NAME_LENGTH};
+use shared::protocol::{clean_name, ClientMessage, MAX_NAME_LENGTH, PLAYERS_PER_GAME};
 
-/// How many players to play with. There is no way to choose this yet.
-const PLAYERS: usize = 2;
+const CONTENT_WIDTH: f32 = 280.0;
+const BUTTON_SIZE: Vec2 = Vec2::new(CONTENT_WIDTH, 52.0);
 
-// This plugin manages the menu, with 5 different screens:
-// - a main menu with "New Game", "Settings", "Quit"
-// - a settings menu with two submenus and a back button
-// - two settings screen with a setting that can be set and a back button
-pub fn menu_plugin(app: &mut App) {
-    app
-        // At start, the menu is not enabled. This will be changed in `menu_setup` when
-        // entering the `GameState::Menu` state.
-        // Current screen in the menu is handled by an independent state from `GameState`
-        .init_state::<MenuState>()
-        .add_plugins(TextInputPlugin)
+pub(crate) fn menu_plugin(app: &mut App) {
+    app.add_plugins(TextInputPlugin)
+        .insert_resource(PlayerCount(*PLAYERS_PER_GAME.start()))
         .add_systems(OnEnter(GameStateEnum::Menu), menu_setup)
-        .add_systems(OnExit(GameStateEnum::Menu), menu_close)
-        // Systems to handle the main menu screen
-        .add_systems(OnEnter(MenuState::Main), main_menu_setup)
-        .add_systems(OnExit(MenuState::Main), despawn_screen::<OnMainMenuScreen>)
-        // Common systems to all screens that handles buttons behavior
+        .add_systems(
+            OnExit(GameStateEnum::Menu),
+            despawn_screen::<OnMainMenuScreen>,
+        )
         .add_systems(
             Update,
-            (menu_action, button_system, update_name_section).run_if(in_state(GameStateEnum::Menu)),
+            (menu_action, update_player_count)
+                .chain()
+                .run_if(in_state(GameStateEnum::Menu)),
         );
-}
-
-// State used for the current menu screen
-#[derive(Clone, Copy, Default, Eq, PartialEq, Debug, Hash, States)]
-enum MenuState {
-    Main,
-    #[default]
-    Disabled,
 }
 
 // Tag component used to tag entities added on the main menu screen
 #[derive(Component)]
 struct OnMainMenuScreen;
 
-// Tag component used to mark which setting is currently selected
-#[derive(Component)]
-struct SelectedOption;
-
-// The name-entry controls, shown until a name has been confirmed.
-#[derive(Component)]
-struct NameEntrySection;
-
-// The "name confirmed" controls (display + Join Game button), shown only
-// once the server has assigned this client a player id.
-#[derive(Component)]
-struct NameConfirmedSection;
-
-#[derive(Component)]
-struct PlayingAsText;
+/// How many players to play with.
+#[derive(Resource, PartialEq, Debug)]
+pub(crate) struct PlayerCount(pub(crate) usize);
 
 // All actions that can be triggered from a button click
-#[derive(Component)]
-enum MenuButtonAction {
+#[derive(Component, Clone, Copy)]
+pub(crate) enum MenuButtonAction {
     SetName,
+    SetPlayerCount(usize),
     Join,
     Quit,
 }
 
-// This system handles changing all buttons color based on mouse interaction
-#[allow(clippy::type_complexity)]
-fn button_system(
-    mut interaction_query: Query<
-        (&Interaction, &mut BackgroundColor, Option<&SelectedOption>),
-        (Changed<Interaction>, With<Button>),
-    >,
-) {
-    for (interaction, mut background_color, selected) in &mut interaction_query {
-        *background_color = match (*interaction, selected) {
-            (Interaction::Pressed, _) | (Interaction::None, Some(_)) => {
-                theme::BUTTON_PRESSED.into()
-            }
-            (Interaction::Hovered, Some(_)) => theme::COLOR_ACCENT_HOVER.into(),
-            (Interaction::Hovered, None) => theme::BUTTON_HOVERED.into(),
-            (Interaction::None, None) => theme::BUTTON_NORMAL.into(),
-        }
+/// Until the server has welcomed the player, they have no name.
+fn has_name(state: &GamesState) -> bool {
+    !state.id.is_nil()
+}
+
+fn column(row_gap: f32) -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Center,
+        row_gap: Val::Px(row_gap),
+        ..default()
     }
 }
 
-fn menu_setup(mut menu_state: ResMut<NextState<MenuState>>) {
-    menu_state.set(MenuState::Main);
-}
-
-fn menu_close(mut menu_state: ResMut<NextState<MenuState>>) {
-    menu_state.set(MenuState::Disabled);
-}
-
-fn main_menu_setup(mut commands: Commands) {
+fn menu_setup(mut commands: Commands, state: Res<GamesState>, players: Res<PlayerCount>) {
     commands
         .spawn((
             Node {
@@ -113,23 +76,19 @@ fn main_menu_setup(mut commands: Commands) {
             BackgroundColor(theme::COLOR_BACKGROUND),
             OnMainMenuScreen,
         ))
-        .with_children(|parent| {
-            parent
+        .with_children(|screen| {
+            screen
                 .spawn((
                     Node {
-                        flex_direction: FlexDirection::Column,
-                        align_items: AlignItems::Center,
                         padding: UiRect::all(Val::Px(theme::SPACING_XL)),
                         border: UiRect::all(Val::Px(theme::PANEL_BORDER_WIDTH)),
                         border_radius: theme::panel_radius(),
-                        row_gap: Val::Px(theme::SPACING_MD),
-                        ..default()
+                        ..column(theme::SPACING_MD)
                     },
                     theme::panel_style(),
                 ))
-                .with_children(|parent| {
-                    // Game title
-                    parent.spawn((
+                .with_children(|panel| {
+                    panel.spawn((
                         Text::new("MONOPOLY"),
                         theme::heading_font(56.0),
                         TextColor(theme::COLOR_ACCENT),
@@ -138,86 +97,132 @@ fn main_menu_setup(mut commands: Commands) {
                             ..default()
                         },
                     ));
-
-                    // Name entry: text input + "Set Name" button.
-                    parent
+                    panel
                         .spawn((
-                            Node {
-                                flex_direction: FlexDirection::Column,
-                                align_items: AlignItems::Center,
-                                row_gap: Val::Px(theme::SPACING_MD),
-                                ..default()
-                            },
-                            NameEntrySection,
+                            column(theme::SPACING_SM),
+                            ShownWhen(|state| !has_name(state)),
                         ))
-                        .with_children(|parent| {
-                            parent.spawn((
-                                Text::new("Enter your name"),
-                                theme::body_font(16.0),
-                                TextColor(theme::COLOR_TEXT_SECONDARY),
-                            ));
-                            parent.spawn((
-                                Node {
-                                    width: Val::Px(240.0),
-                                    border: UiRect::all(Val::Px(2.0)),
-                                    padding: UiRect::all(Val::Px(theme::SPACING_SM)),
-                                    ..default()
-                                },
-                                BorderColor::all(theme::COLOR_ACCENT),
-                                BackgroundColor(theme::COLOR_BACKGROUND),
-                                TextInput,
-                                TextInputTextFont(TextFont::from_font_size(24.)),
-                                TextInputTextColor(TextColor(theme::COLOR_TEXT_PRIMARY)),
-                            ));
-                            parent
-                                .spawn((
-                                    theme::button_bundle(220.0, 60.0),
-                                    MenuButtonAction::SetName,
-                                ))
-                                .with_child((
-                                    Text::new("Set Name"),
-                                    theme::body_font(24.0),
-                                    TextColor(theme::COLOR_TEXT_PRIMARY),
-                                ));
-                        });
-
-                    // Name confirmed: shown only once the server has assigned an id.
-                    parent
-                        .spawn((
-                            Node {
-                                display: Display::None,
-                                flex_direction: FlexDirection::Column,
-                                align_items: AlignItems::Center,
-                                row_gap: Val::Px(theme::SPACING_MD),
-                                ..default()
-                            },
-                            NameConfirmedSection,
-                        ))
-                        .with_children(|parent| {
-                            parent.spawn((
-                                Text::new(""),
-                                theme::body_font(18.0),
-                                TextColor(theme::COLOR_SUCCESS),
-                                PlayingAsText,
-                            ));
-                            parent
-                                .spawn((theme::button_bundle(220.0, 60.0), MenuButtonAction::Join))
-                                .with_child((
-                                    Text::new("Join Game"),
-                                    theme::body_font(24.0),
-                                    TextColor(theme::COLOR_TEXT_PRIMARY),
-                                ));
-                        });
-
-                    parent
-                        .spawn((theme::button_bundle(220.0, 60.0), MenuButtonAction::Quit))
-                        .with_child((
-                            Text::new("Quit"),
-                            theme::body_font(24.0),
-                            TextColor(theme::COLOR_TEXT_PRIMARY),
-                        ));
+                        .with_children(|section| spawn_name_entry(section, &state.local_name));
+                    panel
+                        .spawn((column(theme::SPACING_SM), ShownWhen(has_name)))
+                        .with_children(|section| spawn_game_choice(section, players.0));
+                    let quit = MenuButtonAction::Quit;
+                    spawn_button(panel, "Quit", ButtonKind::Secondary, BUTTON_SIZE, quit);
+                    panel.spawn((
+                        LiveText(connection_text),
+                        theme::body_font(13.0),
+                        TextColor(theme::COLOR_DANGER_TEXT),
+                        ShownWhen(|state| state.is_offline),
+                    ));
                 });
         });
+}
+
+/// Shown until the player has a name.
+fn spawn_name_entry(section: &mut ChildSpawnerCommands, name: &str) {
+    section.spawn((
+        Text::new("Enter your name"),
+        theme::body_font(16.0),
+        TextColor(theme::COLOR_TEXT_SECONDARY),
+    ));
+    section.spawn((
+        Node {
+            width: Val::Px(CONTENT_WIDTH),
+            border: UiRect::all(Val::Px(2.0)),
+            border_radius: BorderRadius::all(Val::Px(theme::RADIUS_SM)),
+            padding: UiRect::all(Val::Px(theme::SPACING_SM)),
+            margin: UiRect::bottom(Val::Px(theme::SPACING_SM)),
+            ..default()
+        },
+        BorderColor::all(theme::COLOR_PANEL_BORDER),
+        BackgroundColor(theme::COLOR_BACKGROUND),
+        TextInput,
+        TextInputValue(name.to_owned()),
+        TextInputSettings {
+            // It may be refused, or have to wait for a connection.
+            retain_on_submit: true,
+            max_length: Some(MAX_NAME_LENGTH as u16),
+            ..default()
+        },
+        TextInputTextFont(theme::body_font(20.0)),
+        TextInputTextColor(TextColor(theme::COLOR_TEXT_PRIMARY)),
+    ));
+    let action = MenuButtonAction::SetName;
+    spawn_button(
+        section,
+        "Set name",
+        ButtonKind::Primary,
+        BUTTON_SIZE,
+        action,
+    );
+}
+
+/// Shown once the player has a name.
+fn spawn_game_choice(section: &mut ChildSpawnerCommands, players: usize) {
+    section.spawn((
+        LiveText(|state| format!("Playing as {}", state.local_name)),
+        theme::body_font(18.0),
+        TextColor(theme::COLOR_SUCCESS),
+        Node {
+            margin: UiRect::bottom(Val::Px(theme::SPACING_MD)),
+            ..default()
+        },
+    ));
+    section.spawn((
+        Text::new("Number of players"),
+        theme::body_font(16.0),
+        TextColor(theme::COLOR_TEXT_SECONDARY),
+    ));
+    section
+        .spawn(Node {
+            width: Val::Px(CONTENT_WIDTH),
+            justify_content: JustifyContent::SpaceBetween,
+            margin: UiRect::bottom(Val::Px(theme::SPACING_SM)),
+            ..default()
+        })
+        .with_children(|row| {
+            for count in PLAYERS_PER_GAME {
+                let kind = player_count_kind(count, players);
+                let action = MenuButtonAction::SetPlayerCount(count);
+                let label = count.to_string();
+                spawn_button(row, &label, kind, Vec2::splat(48.0), action);
+            }
+        });
+    let action = MenuButtonAction::Join;
+    spawn_button(
+        section,
+        "Join game",
+        ButtonKind::Primary,
+        BUTTON_SIZE,
+        action,
+    );
+}
+
+fn player_count_kind(count: usize, chosen: usize) -> ButtonKind {
+    if count == chosen {
+        ButtonKind::Selected
+    } else {
+        ButtonKind::Secondary
+    }
+}
+
+fn update_player_count(
+    players: Res<PlayerCount>,
+    mut buttons: Query<(&MenuButtonAction, &mut ButtonKind)>,
+) {
+    for (action, mut kind) in &mut buttons {
+        if let MenuButtonAction::SetPlayerCount(count) = action {
+            kind.set_if_neq(player_count_kind(*count, players.0));
+        }
+    }
+}
+
+fn connection_text(state: &GamesState) -> String {
+    if has_name(state) || state.local_name.is_empty() {
+        "Connecting to the server...".to_owned()
+    } else {
+        format!("Connecting to the server as {}...", state.local_name)
+    }
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -227,18 +232,28 @@ fn menu_action(
         (&Interaction, &MenuButtonAction),
         (Changed<Interaction>, With<Button>),
     >,
+    mut submissions: MessageReader<TextInputSubmitMessage>,
     name_input: Query<&TextInputValue, With<TextInput>>,
     sender: Res<MessageSender>,
     mut app_exit_events: MessageWriter<AppExit>,
     mut game_state_enum: ResMut<NextState<GameStateEnum>>,
     mut state: ResMut<GamesState>,
+    mut players: ResMut<PlayerCount>,
     mut toast_count: ResMut<ToastCount>,
 ) {
-    for (interaction, menu_button_action) in &interaction_query {
-        if *interaction != Interaction::Pressed {
-            continue;
-        }
-        match menu_button_action {
+    let mut warn = |text: String| {
+        let kind = ToastKind::Warning;
+        spawn_toast(&mut commands, text, kind, 3.0, &mut toast_count);
+    };
+    // Enter does the same as the "Set name" button.
+    let has_submitted = submissions.read().count() > 0 && !has_name(&state);
+    let submitted = has_submitted.then_some(&MenuButtonAction::SetName);
+    let pressed = interaction_query
+        .iter()
+        .filter(|(interaction, _)| **interaction == Interaction::Pressed)
+        .map(|(_, action)| action);
+    for action in submitted.into_iter().chain(pressed) {
+        match action {
             MenuButtonAction::Quit => {
                 app_exit_events.write(AppExit::Success);
             }
@@ -247,69 +262,26 @@ fn menu_action(
                     continue;
                 };
                 let Some(name) = clean_name(&value.0) else {
-                    spawn_toast(
-                        &mut commands,
-                        format!("Please enter a name of 1 to {MAX_NAME_LENGTH} characters"),
-                        ToastKind::Warning,
-                        3.0,
-                        &mut toast_count,
-                    );
-                    break;
+                    warn(format!(
+                        "Please enter a name of 1 to {MAX_NAME_LENGTH} characters"
+                    ));
+                    continue;
                 };
                 state.local_name = name.to_owned();
                 sender.send_name(name.to_owned());
-                break;
             }
+            MenuButtonAction::SetPlayerCount(count) => players.0 = *count,
             MenuButtonAction::Join => {
-                if state.id.is_nil() || state.is_offline {
-                    let problem = if state.is_offline {
-                        "There is no connection to the server"
-                    } else {
-                        "Please set a name first"
-                    };
-                    spawn_toast(
-                        &mut commands,
-                        problem.to_owned(),
-                        ToastKind::Warning,
-                        3.0,
-                        &mut toast_count,
-                    );
-                    break;
+                if state.is_offline {
+                    warn("There is no connection to the server".to_owned());
+                    continue;
                 }
-                sender.send(ClientMessage::JoinQueue { players: PLAYERS });
+                sender.send(ClientMessage::JoinQueue { players: players.0 });
                 game_state_enum.set(GameStateEnum::Game);
             }
         }
     }
 }
 
-// Swaps the name-entry controls for the "name confirmed" display + Join
-// Game button once the server has assigned this client a player id.
-#[allow(clippy::type_complexity)]
-fn update_name_section(
-    state: Res<GamesState>,
-    mut entry_query: Query<&mut Node, (With<NameEntrySection>, Without<NameConfirmedSection>)>,
-    mut confirmed_query: Query<&mut Node, (With<NameConfirmedSection>, Without<NameEntrySection>)>,
-    mut text_query: Query<&mut Text, With<PlayingAsText>>,
-) {
-    let confirmed = !state.id.is_nil();
-    for mut node in &mut entry_query {
-        node.display = if confirmed {
-            Display::None
-        } else {
-            Display::Flex
-        };
-    }
-    for mut node in &mut confirmed_query {
-        node.display = if confirmed {
-            Display::Flex
-        } else {
-            Display::None
-        };
-    }
-    if confirmed {
-        for mut text in &mut text_query {
-            text.0 = format!("Playing as: {}", state.local_name);
-        }
-    }
-}
+#[cfg(test)]
+mod tests;

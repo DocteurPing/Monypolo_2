@@ -23,7 +23,7 @@ pub(crate) enum NetworkEvent {
 pub(crate) struct NetworkReceiver(pub(crate) Receiver<NetworkEvent>);
 
 #[derive(Resource, Clone)]
-pub(crate) struct MessageSender(Sender<ClientMessage>);
+pub(crate) struct MessageSender(pub(crate) Sender<ClientMessage>);
 
 impl MessageSender {
     /// Sends a message to the server. It is dropped if there is no connection.

@@ -8,7 +8,8 @@ use uuid::Uuid;
 
 impl Game {
     /// Offers a trade, in place of the last one. The game doesn't wait for an
-    /// answer: the offer is gone as soon as the current player goes on.
+    /// answer: the offer is gone as soon as the current player goes on, or no
+    /// longer has what they would give.
     pub(crate) fn offer_trade(
         &mut self,
         player: Uuid,
@@ -41,6 +42,15 @@ impl Game {
             .ok_or(Rejection::NoSuchTrade)
     }
 
+    /// Withdraws the offer if nobody could accept it any more. Has to be called
+    /// when the current player has spent something while it may be open.
+    pub(super) fn withdraw_impossible_trade(&mut self) {
+        let is_possible = |trade: &Trade| self.check_trade(trade).is_ok();
+        if !self.trade.as_ref().is_some_and(is_possible) {
+            self.trade = None;
+        }
+    }
+
     /// Accepts or declines the trade with this id.
     pub(crate) fn answer_trade(
         &mut self,
@@ -55,7 +65,7 @@ impl Game {
             self.trade = None;
             return Ok(vec![GameEvent::TradeDeclined { trade }]);
         }
-        // Things may have changed since it was offered.
+        // It would have been withdrawn otherwise, but this is too important.
         self.check_trade(&trade)?;
         self.trade = None;
         hand_over_tiles(&mut self.board, &trade);
@@ -67,7 +77,7 @@ impl Game {
     }
 
     /// Checks that both sides have what they would give.
-    fn check_trade(&self, trade: &Trade) -> Result<(), Rejection> {
+    pub(super) fn check_trade(&self, trade: &Trade) -> Result<(), Rejection> {
         let has = |player: &Player, items: &TradeItems| {
             let is_listed_once = |(i, tile)| !items.tiles[..i].contains(tile);
             let mut tiles = items.tiles.iter();

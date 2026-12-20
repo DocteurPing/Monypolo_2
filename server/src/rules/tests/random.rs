@@ -203,15 +203,26 @@ fn check(game: &Game, spectator: &Spectator) {
     assert_eq!(decks + kept, 32, "no card gets lost");
     let is_waiting = matches!(game.phase, Phase::AwaitingPayment { .. });
     assert_eq!(game.bill.is_some(), is_waiting, "{:?}", game.phase);
-    assert!(game.trade.is_none() || !game.is_over());
+    if let Some(trade) = &game.trade {
+        assert!(!game.is_over());
+        assert_eq!(game.check_trade(trade), Ok(()), "it can be accepted");
+    }
     let is_auction = matches!(game.phase, Phase::Auction { .. });
     assert!(game.is_over() || is_auction || !game.current().is_out);
+}
+
+/// How many random games to play. CI plays more of them.
+fn game_count() -> u64 {
+    let count = std::env::var("RANDOM_GAMES");
+    count.map_or(100, |count| {
+        count.parse().expect("RANDOM_GAMES is no number")
+    })
 }
 
 #[test]
 fn random_games_never_break_and_can_be_followed_from_their_events() {
     let mut finished = 0;
-    for seed in 0..100 {
+    for seed in 0..game_count() {
         let mut rng = StdRng::seed_from_u64(seed);
         let ids: Vec<Uuid> = (0..rng.random_range(2..=6))
             .map(|_| Uuid::new_v4())

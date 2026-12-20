@@ -178,6 +178,7 @@ impl Game {
             amount: JAIL_FINE,
         }];
         self.leave_jail(&mut events);
+        self.withdraw_impossible_trade();
         Ok(events)
     }
 
@@ -188,6 +189,7 @@ impl Game {
         self.decks.put_back(deck.ok_or(Rejection::NoJailCard)?);
         let mut events = vec![GameEvent::JailCardUsed { player }];
         self.leave_jail(&mut events);
+        self.withdraw_impossible_trade();
         Ok(events)
     }
 

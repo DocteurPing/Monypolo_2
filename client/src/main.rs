@@ -1,17 +1,19 @@
 mod communication;
+mod descriptions;
 mod game_state;
 mod helpers;
 mod screens;
 #[cfg(test)]
 mod test_client;
 mod tools;
+mod trade_draft;
 mod ui;
 
 use crate::communication::start_network;
 use crate::game_state::GamesState;
 use crate::screens::{add_camera, GameStateEnum};
 use crate::ui::toast::ToastCount;
-use crate::ui::{buttons, live, theme};
+use crate::ui::{buttons, fonts, live, theme};
 use bevy::input::common_conditions::input_toggle_active;
 use bevy::prelude::*;
 use bevy::window::WindowResizeConstraints;
@@ -37,6 +39,7 @@ async fn main() {
             }),
             ..default()
         }))
+        .add_plugins(fonts::font_plugin)
         .init_state::<GameStateEnum>()
         .insert_resource(GamesState::default())
         .insert_resource(receiver)

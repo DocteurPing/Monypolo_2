@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use shared::board::Group;
 
 // Core palette
 pub const COLOR_BACKGROUND: Color = Color::srgb(0.09, 0.10, 0.13);
@@ -21,13 +22,14 @@ pub const COLOR_INFO: Color = Color::srgb(0.40, 0.55, 0.80);
 pub const COLOR_DANGER_TEXT: Color = Color::srgb(0.97, 0.48, 0.45);
 
 // Board tile surfaces
-pub const COLOR_TILE_NEUTRAL: Color = Color::srgb(0.88, 0.86, 0.80);
 pub const COLOR_TILE_DARK: Color = Color::srgb(0.20, 0.21, 0.24);
 pub const COLOR_TILE_CHANCE: Color = Color::srgb(0.54, 0.34, 0.74);
 pub const COLOR_TILE_UTILITY: Color = Color::srgb(0.28, 0.62, 0.61);
 // Drawn at full tile size behind the (slightly inset) coloured face, so the
 // leftover rim reads as a grout line separating neighbouring tiles.
 pub const COLOR_TILE_GROUT: Color = Color::srgb(0.06, 0.07, 0.09);
+pub const COLOR_HOUSE: Color = Color::srgb(0.36, 0.84, 0.42);
+pub const COLOR_HOTEL: Color = Color::srgb(0.95, 0.30, 0.27);
 
 pub const BUTTON_HOVERED: Color = Color::srgb(0.22, 0.23, 0.28);
 pub const BUTTON_PRESSED: Color = Color::srgb(0.30, 0.32, 0.38);
@@ -62,72 +64,18 @@ pub fn player_color(seat: usize) -> Color {
     PLAYER_COLORS[seat % PLAYER_COLORS.len()]
 }
 
-// The 8 classic Monopoly property group colors, in board order
-// (brown, light blue, pink, orange, red, yellow, green, dark blue).
-pub const PROPERTY_GROUP_COLORS: [Color; 8] = [
-    Color::srgb(0.35, 0.20, 0.13),
-    Color::srgb(0.53, 0.80, 0.92),
-    Color::srgb(0.88, 0.36, 0.64),
-    Color::srgb(0.90, 0.50, 0.15),
-    Color::srgb(0.83, 0.14, 0.14),
-    Color::srgb(0.95, 0.85, 0.20),
-    Color::srgb(0.20, 0.60, 0.30),
-    Color::srgb(0.10, 0.25, 0.55),
-];
-
-// Maps each of MAP1's 40 board positions to an index into
-// `PROPERTY_GROUP_COLORS`, or `None` for non-property tiles.
-// MAP1 (shared/src/maps/map1.rs) is the standard US board in standard
-// order, so this is a fixed lookup rather than something derived at runtime.
-const PROPERTY_GROUP_INDEX: [Option<usize>; 40] = [
-    None,    // 0  Go
-    Some(0), // 1  Mediterranean Avenue
-    None,    // 2  Chance (Community Chest)
-    Some(0), // 3  Baltic Avenue
-    None,    // 4  Tax
-    None,    // 5  Railroad
-    Some(1), // 6  Oriental Avenue
-    None,    // 7  Chance
-    Some(1), // 8  Vermont Avenue
-    Some(1), // 9  Connecticut Avenue
-    None,    // 10 Jail
-    Some(2), // 11 St. Charles Place
-    None,    // 12 Utility
-    Some(2), // 13 States Avenue
-    Some(2), // 14 Virginia Avenue
-    None,    // 15 Railroad
-    Some(3), // 16 St. James Place
-    None,    // 17 Chance (Community Chest)
-    Some(3), // 18 Tennessee Avenue
-    Some(3), // 19 New York Avenue
-    None,    // 20 Free Parking
-    Some(4), // 21 Kentucky Avenue
-    None,    // 22 Chance (Community Chest)
-    Some(4), // 23 Indiana Avenue
-    Some(4), // 24 Illinois Avenue
-    None,    // 25 Railroad
-    Some(5), // 26 Atlantic Avenue
-    Some(5), // 27 Ventnor Avenue
-    None,    // 28 Utility
-    Some(5), // 29 Marvin Gardens
-    None,    // 30 Go To Jail
-    Some(6), // 31 Pacific Avenue
-    Some(6), // 32 North Carolina Avenue
-    None,    // 33 Chance (Community Chest)
-    Some(6), // 34 Pennsylvania Avenue
-    None,    // 35 Railroad
-    None,    // 36 Chance
-    Some(7), // 37 Park Place
-    None,    // 38 Luxury Tax
-    Some(7), // 39 Boardwalk
-];
-
-pub fn property_group_color(board_index: usize) -> Option<Color> {
-    PROPERTY_GROUP_INDEX
-        .get(board_index)
-        .copied()
-        .flatten()
-        .map(|i| PROPERTY_GROUP_COLORS[i])
+/// The classic color of a set.
+pub fn group_color(group: Group) -> Color {
+    match group {
+        Group::Brown => Color::srgb(0.35, 0.20, 0.13),
+        Group::LightBlue => Color::srgb(0.53, 0.80, 0.92),
+        Group::Pink => Color::srgb(0.88, 0.36, 0.64),
+        Group::Orange => Color::srgb(0.90, 0.50, 0.15),
+        Group::Red => Color::srgb(0.83, 0.14, 0.14),
+        Group::Yellow => Color::srgb(0.95, 0.85, 0.20),
+        Group::Green => Color::srgb(0.20, 0.60, 0.30),
+        Group::DarkBlue => Color::srgb(0.10, 0.25, 0.55),
+    }
 }
 
 // Spacing & radius scale

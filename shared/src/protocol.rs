@@ -13,11 +13,20 @@ use std::ops::RangeInclusive;
 use uuid::Uuid;
 
 /// Raise this whenever a change here breaks older clients or servers.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 pub const PLAYERS_PER_GAME: RangeInclusive<usize> = 2..=6;
 
 pub const MAX_NAME_LENGTH: usize = 20;
+
+/// What it costs to leave jail early.
+pub const JAIL_FINE: u32 = 50;
+
+/// How much higher than the last one a bid has to be. Also the lowest bid.
+pub const MIN_RAISE: u32 = 10;
+
+/// How many trades a player can offer during one turn.
+pub const TRADES_PER_TURN: u8 = 3;
 
 /// The server's address, for both sides: `MONYPOLO_ADDRESS`, or a local default.
 pub fn server_address() -> String {
@@ -64,8 +73,45 @@ pub enum ClientMessage {
     Roll,
     /// Buys the tile that was just offered.
     Buy,
-    /// Turns down the tile that was just offered.
+    /// Turns down the tile that was just offered. It is then auctioned.
     Decline,
+    /// Pays [`JAIL_FINE`] to leave jail before rolling.
+    PayJailFine,
+    /// Leaves jail before rolling, with a card that was kept for this.
+    UseJailCard,
+    /// Builds a house on a tile, or a hotel after the fourth house.
+    Build {
+        position: usize,
+    },
+    /// Sells the last house on a tile for half of what it cost.
+    SellHouse {
+        position: usize,
+    },
+    Mortgage {
+        position: usize,
+    },
+    LiftMortgage {
+        position: usize,
+    },
+    /// Offers this much in total for the tile that is being auctioned.
+    Bid {
+        amount: u32,
+    },
+    /// Stays out of the current auction from now on.
+    PassAuction,
+    /// Offers a trade to another player. It replaces the one offered before.
+    OfferTrade {
+        to: Uuid,
+        give: TradeItems,
+        take: TradeItems,
+    },
+    /// Answers the trade with this id, so that it can't be mixed up with one
+    /// that was offered in the meantime.
+    AnswerTrade {
+        id: u32,
+        accept: bool,
+    },
+    WithdrawTrade,
     /// Gives up the current game, or declines a rematch.
     LeaveGame,
     /// Asks for another game with the same players, once the game is over.
@@ -120,6 +166,32 @@ pub enum Rejection {
     NotNow,
     CannotAfford,
     GameOver,
+    /// The tile belongs to someone else, or to nobody.
+    NotYours,
+    /// Not a property, or it already has a hotel.
+    CannotBuildHere,
+    /// Houses need every tile of the color.
+    NeedsFullSet,
+    /// Houses in a set can't differ by more than one.
+    BuildEvenly,
+    NoHouses,
+    /// There are houses on the tile or its set.
+    HasHouses,
+    IsMortgaged,
+    NotMortgaged,
+    NotInJail,
+    NoJailCard,
+    /// See [`MIN_RAISE`].
+    BidTooLow,
+    AlreadyPassed,
+    /// One of the players doesn't have what they would give.
+    InvalidTrade,
+    /// The current player could no longer raise what they owe after the trade.
+    TradeLeavesDebt,
+    /// See [`TRADES_PER_TURN`].
+    TooManyTrades,
+    /// The trade was withdrawn, replaced, or is meant for someone else.
+    NoSuchTrade,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,7 +201,11 @@ pub struct GameSnapshot {
     pub board: Vec<Tile>,
     pub current_player: Uuid,
     pub phase: Phase,
-    /// How long until the server plays for the current player.
+    /// The trade that is waiting for an answer.
+    pub trade: Option<Trade>,
+    /// How many more the current player can offer during this turn.
+    pub trades_left: u8,
+    /// How long until the server plays for whoever it is waiting for.
     pub time_left_ms: u64,
 }
 
@@ -147,18 +223,70 @@ pub struct PlayerSnapshot {
     pub position: usize,
     /// Failed rolls left before release. 0 means the player is not in jail.
     pub jail_turns: u8,
+    /// Cards to leave jail with.
+    pub jail_cards: u8,
     /// Bankrupt, or left the game.
     pub is_out: bool,
     pub is_connected: bool,
 }
 
 /// What a game is waiting for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Phase {
     AwaitingRoll,
     AwaitingBuyDecision,
-    Over { winner: Uuid },
+    /// The current player can't pay this yet. They have to sell houses,
+    /// mortgage tiles or trade, and pay as soon as they have enough.
+    AwaitingPayment {
+        amount: u32,
+        /// The bank if there is none.
+        creditor: Option<Uuid>,
+    },
+    /// Everyone can bid on this tile, whoever's turn it is.
+    Auction {
+        position: usize,
+        /// 0 until someone bids.
+        bid: u32,
+        bidder: Option<Uuid>,
+        passed: Vec<Uuid>,
+    },
+    Over {
+        winner: Uuid,
+    },
+}
+
+/// What one side of a trade hands over.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TradeItems {
+    pub money: u32,
+    /// Positions on the board.
+    pub tiles: Vec<usize>,
+    pub jail_cards: u8,
+}
+
+impl TradeItems {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trade {
+    pub id: u32,
+    pub from: Uuid,
+    pub to: Uuid,
+    /// What `from` hands over.
+    pub give: TradeItems,
+    /// What `to` hands over.
+    pub take: TradeItems,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardDeck {
+    Chance,
+    CommunityChest,
 }
 
 /// Something that happened in a game.
@@ -197,6 +325,88 @@ pub enum GameEvent {
     BuyDeclined {
         player: Uuid,
         position: usize,
+    },
+    AuctionStarted {
+        position: usize,
+    },
+    BidPlaced {
+        player: Uuid,
+        amount: u32,
+    },
+    AuctionPassed {
+        player: Uuid,
+    },
+    AuctionWon {
+        player: Uuid,
+        position: usize,
+        amount: u32,
+    },
+    /// Nobody wanted the tile.
+    AuctionFailed {
+        position: usize,
+    },
+    /// A house, or a hotel if `houses` is now [`crate::board::HOTEL`].
+    HouseBuilt {
+        player: Uuid,
+        position: usize,
+        houses: u8,
+        cost: u32,
+    },
+    /// `houses` are left on the tile.
+    HousesSold {
+        player: Uuid,
+        position: usize,
+        houses: u8,
+        amount: u32,
+    },
+    TileMortgaged {
+        player: Uuid,
+        position: usize,
+        amount: u32,
+    },
+    MortgageLifted {
+        player: Uuid,
+        position: usize,
+        cost: u32,
+    },
+    TradeOffered {
+        trade: Trade,
+    },
+    TradeDeclined {
+        trade: Trade,
+    },
+    TradeDone {
+        trade: Trade,
+    },
+    CardDrawn {
+        player: Uuid,
+        deck: CardDeck,
+        text: String,
+    },
+    /// The bank paid the player because of a card.
+    PrizeReceived {
+        player: Uuid,
+        amount: u32,
+    },
+    /// The player paid someone because of a card.
+    GiftPaid {
+        player: Uuid,
+        to: Uuid,
+        amount: u32,
+    },
+    /// The player paid the bank, for jail or because of a card.
+    FinePaid {
+        player: Uuid,
+        amount: u32,
+    },
+    JailCardUsed {
+        player: Uuid,
+    },
+    /// The game now waits for the player to raise money.
+    PaymentDue {
+        player: Uuid,
+        amount: u32,
+        creditor: Option<Uuid>,
     },
     RentPaid {
         player: Uuid,
@@ -279,12 +489,25 @@ mod tests {
                     money: 1500,
                     position: 3,
                     jail_turns: 0,
+                    jail_cards: 1,
                     is_out: true,
                     is_connected: false,
                 }],
                 board,
                 current_player: player,
                 phase: Phase::Over { winner: owner },
+                trades_left: 2,
+                trade: Some(Trade {
+                    id: 7,
+                    from: player,
+                    to: owner,
+                    give: TradeItems::default(),
+                    take: TradeItems {
+                        money: 50,
+                        tiles: vec![1, 3],
+                        jail_cards: 1,
+                    },
+                }),
                 time_left_ms: 1234,
             },
         };

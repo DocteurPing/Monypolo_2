@@ -15,7 +15,10 @@ fn keys_only_do_what_is_possible() {
     press_turn_keys(&mut client);
     assert_eq!(client.sent(), [ClientMessage::Roll]);
 
-    client.update(|game| game.phase = Phase::AwaitingBuyDecision);
+    client.update(|game| {
+        game.players[0].position = 39;
+        game.phase = Phase::AwaitingBuyDecision;
+    });
     press_turn_keys(&mut client);
     assert_eq!(client.sent(), [ClientMessage::Buy]);
 
@@ -34,14 +37,14 @@ fn an_answer_is_only_sent_once() {
     });
     client.click("Buy (B)");
     assert!(!client.shows("Buy (B)"));
-    assert!(!client.shows("Skip (N)"));
+    assert!(!client.shows("Auction (N)"));
     press_turn_keys(&mut client);
     assert_eq!(client.sent(), [ClientMessage::Buy]);
 
     // The player has to answer again if the server didn't accept it.
     let reason = Rejection::CannotAfford;
     client.receive(ServerMessage::Rejected { reason });
-    client.click("Skip (N)");
+    client.click("Auction (N)");
     assert_eq!(client.sent(), [ClientMessage::Decline]);
 }
 

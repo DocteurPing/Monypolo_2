@@ -39,6 +39,19 @@ fn a_name_is_confirmed_with_enter_or_the_button() {
 }
 
 #[test]
+fn names_can_have_accents() {
+    let mut client = Client::nameless();
+    // As long as allowed, when counted in letters and not in bytes.
+    let name = "Éléonore Müller-Brûl";
+    type_name(&mut client, name);
+    type_name(&mut client, "é");
+    client.press(KeyCode::Enter, Key::Enter);
+    assert_eq!(client.sent(), [hello(name)]);
+    client.welcome(client.me);
+    assert!(client.shows(&format!("Playing as {name}")));
+}
+
+#[test]
 fn a_name_is_needed() {
     let mut client = Client::nameless();
     client.click("Set name");

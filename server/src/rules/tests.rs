@@ -1,41 +1,49 @@
 use super::*;
-use rand::{rngs::StdRng, Rng, SeedableRng};
-use shared::maps::map1::MAP1;
-use std::collections::HashMap;
+use shared::board::{Deed, Group};
+
+mod auction;
+mod cards;
+mod money;
+mod random;
+mod trade;
+
+/// A street of the same color as all others, where nobody ever lands.
+const FAR_AWAY: usize = 33;
 
 /// A game on an otherwise empty 40-tile board, with `tiles` placed on it.
 /// Seat 0 plays first.
 fn game<const N: usize>(tiles: &[(usize, Tile)]) -> (Game, [Uuid; N]) {
     let ids = std::array::from_fn(|_| Uuid::new_v4());
     let mut board = vec![Tile::FreeParking; 40];
+    // Keeps the other streets from being a full set.
+    board[FAR_AWAY] = street(100, 10);
     for (position, tile) in tiles {
         board[*position] = tile.clone();
     }
-    (Game::new(&ids, board, 0), ids)
+    (Game::new(&ids, board, Decks::default(), 0), ids)
 }
 
 fn street(price: u32, rent: u32) -> Tile {
     Tile::Property {
         name: "Street".to_owned(),
-        costs: vec![price],
-        rents: vec![rent],
-        level: PropertyLevel::None,
-        owner: None,
+        group: Group::Brown,
+        deed: Deed::new(price),
+        house_cost: 50,
+        rents: [1, 5, 15, 45, 80, 125].map(|times| times * rent),
+        houses: 0,
     }
 }
 
 fn railroad() -> Tile {
     Tile::Railroad {
-        owner: None,
-        cost: 200,
-        rents: vec![25, 50, 100, 200],
+        deed: Deed::new(200),
+        rents: [25, 50, 100, 200],
     }
 }
 
 fn utility() -> Tile {
     Tile::Utility {
-        cost: 150,
-        owner: None,
+        deed: Deed::new(150),
     }
 }
 
@@ -116,8 +124,8 @@ fn buying_charges_the_price_and_passes_the_turn() {
 }
 
 #[test]
-fn declining_leaves_the_tile_unowned() {
-    let (mut game, [a, b]) = game(&[(3, street(100, 10))]);
+fn declining_starts_an_auction() {
+    let (mut game, [a, _b]) = game(&[(3, street(100, 10))]);
     game.roll(a, (1, 2)).unwrap();
     assert_eq!(
         game.decline(a).unwrap(),
@@ -126,7 +134,7 @@ fn declining_leaves_the_tile_unowned() {
                 player: a,
                 position: 3
             },
-            GameEvent::TurnStarted { player: b },
+            GameEvent::AuctionStarted { position: 3 },
         ]
     );
     assert_eq!(game.players[0].money, 1500);
@@ -134,11 +142,32 @@ fn declining_leaves_the_tile_unowned() {
 }
 
 #[test]
-fn unaffordable_tiles_are_not_offered() {
-    let (mut game, [a, b]) = game(&[(3, street(100, 10))]);
+fn tiles_are_offered_to_those_who_can_raise_the_price() {
+    let (mut game, [a, _b]) = game(&[(3, street(100, 10)), (20, railroad())]);
+    own(&mut game, a, &[20]);
+    game.players[0].money = 10;
+    let events = game.roll(a, (1, 2)).unwrap();
+    let (player, position) = (a, 3);
+    assert_eq!(
+        events.last(),
+        Some(&GameEvent::BuyOffered { player, position })
+    );
+    assert_eq!(game.buy(a), Err(Rejection::CannotAfford));
+    game.mortgage(a, 20).unwrap();
+    game.buy(a).unwrap();
+    assert_eq!(game.board[3].owner(), Some(a));
+    assert_eq!(game.players[0].money, 10);
+}
+
+#[test]
+fn tiles_are_auctioned_right_away_to_those_who_cannot() {
+    let (mut game, [a, _b]) = game(&[(3, street(100, 10))]);
     game.players[0].money = 99;
     let events = game.roll(a, (1, 2)).unwrap();
-    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
+    assert_eq!(
+        events.last(),
+        Some(&GameEvent::AuctionStarted { position: 3 })
+    );
 }
 
 #[test]
@@ -265,23 +294,111 @@ fn go_to_jail_ends_the_turn_even_on_a_double() {
 }
 
 #[test]
-fn jail_lasts_three_failed_rolls_and_the_release_is_announced() {
+fn the_third_failed_roll_in_jail_has_to_be_paid_for() {
     let (mut game, [a, b]) = game(&[(10, Tile::Jail)]);
     game.players[0].position = 10;
     game.players[0].jail_turns = 3;
-    for failed_rolls in 1..=3 {
+    for _ in 1..=2 {
         let events = game.roll(a, (1, 2)).unwrap();
-        let dice = (1, 2);
-        assert_eq!(events[0], GameEvent::DiceRolled { player: a, dice });
         assert_eq!(
-            events.contains(&GameEvent::FreedFromJail { player: a }),
-            failed_rolls == 3
+            events,
+            [
+                GameEvent::DiceRolled {
+                    player: a,
+                    dice: (1, 2)
+                },
+                GameEvent::TurnStarted { player: b },
+            ]
         );
         assert_eq!(game.players[0].position, 10);
         game.roll(b, (1, 2)).unwrap();
     }
-    game.roll(a, (1, 2)).unwrap();
+    let events = game.roll(a, (1, 2)).unwrap();
+    assert_eq!(
+        events[1..],
+        [
+            GameEvent::FreedFromJail { player: a },
+            GameEvent::FinePaid {
+                player: a,
+                amount: 50
+            },
+            GameEvent::Moved {
+                player: a,
+                position: 13
+            },
+            GameEvent::TurnStarted { player: b },
+        ]
+    );
+    assert_eq!(game.players[0].money, 1450);
+}
+
+#[test]
+fn a_player_who_has_to_raise_the_jail_fine_moves_afterwards() {
+    let (mut game, [a, b]) = game(&[
+        (10, Tile::Jail),
+        (13, Tile::Tax { price: 20 }),
+        (20, railroad()),
+    ]);
+    own(&mut game, a, &[20]);
+    game.players[0].position = 10;
+    game.players[0].jail_turns = 1;
+    game.players[0].money = 0;
+    let events = game.roll(a, (1, 2)).unwrap();
+    assert!(matches!(
+        events.last(),
+        Some(GameEvent::PaymentDue { amount: 50, .. })
+    ));
+    assert_eq!(game.players[0].position, 10);
+    let events = game.mortgage(a, 20).unwrap();
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
     assert_eq!(game.players[0].position, 13);
+    assert_eq!(game.players[0].money, 100 - 50 - 20);
+}
+
+#[test]
+fn nobody_moves_after_going_bankrupt_over_the_jail_fine() {
+    let (mut game, [a, b, _c]) = game(&[(10, Tile::Jail)]);
+    game.players[0].position = 10;
+    game.players[0].jail_turns = 1;
+    game.players[0].money = 49;
+    let events = game.roll(a, (1, 2)).unwrap();
+    assert!(events.contains(&GameEvent::WentBankrupt {
+        player: a,
+        creditor: None
+    }));
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
+    assert_eq!(game.players[0].position, 10);
+}
+
+#[test]
+fn leaving_jail_can_be_paid_for_before_rolling() {
+    let (mut game, [a, b]) = game(&[(10, Tile::Jail)]);
+    assert_eq!(game.pay_jail_fine(a), Err(Rejection::NotInJail));
+    game.players[0].position = 10;
+    game.players[0].jail_turns = 3;
+    assert_eq!(game.pay_jail_fine(b), Err(Rejection::NotYourTurn));
+    let amount = 50;
+    assert_eq!(
+        game.pay_jail_fine(a).unwrap(),
+        [
+            GameEvent::FinePaid { player: a, amount },
+            GameEvent::FreedFromJail { player: a },
+        ]
+    );
+    assert_eq!(game.players[0].money, 1450);
+    // They then play as usual, with another turn after a double.
+    let events = game.roll(a, (2, 2)).unwrap();
+    assert_eq!(game.players[0].position, 14);
+    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: a }));
+}
+
+#[test]
+fn the_jail_fine_has_to_be_affordable() {
+    let (mut game, [a, _b]) = game(&[(10, Tile::Jail)]);
+    game.players[0].jail_turns = 3;
+    game.players[0].money = 49;
+    assert_eq!(game.pay_jail_fine(a), Err(Rejection::CannotAfford));
+    assert_eq!(game.players[0].jail_turns, 3);
 }
 
 #[test]
@@ -297,9 +414,10 @@ fn a_double_leaves_jail_without_an_extra_turn() {
 
 #[test]
 fn bankruptcy_by_rent_hands_everything_to_the_owner() {
-    let (mut game, [a, b, _c]) = game(&[(3, street(100, 50)), (20, street(100, 10))]);
+    let (mut game, [a, b, _c]) = game(&[(3, street(100, 81)), (20, street(100, 10))]);
     own(&mut game, b, &[3]);
     own(&mut game, a, &[20]);
+    game.players[0].jail_cards = vec![CardDeck::Chance];
     game.players[0].money = 30;
     assert_eq!(
         game.roll(a, (1, 2)).unwrap()[2..],
@@ -318,12 +436,15 @@ fn bankruptcy_by_rent_hands_everything_to_the_owner() {
     );
     assert_eq!((game.players[0].money, game.players[1].money), (0, 1530));
     assert_eq!(game.board[20].owner(), Some(b));
+    assert_eq!(game.players[1].jail_cards, [CardDeck::Chance]);
 }
 
 #[test]
 fn bankruptcy_by_tax_returns_everything_to_the_bank() {
     let (mut game, [a, b, _c]) = game(&[(3, Tile::Tax { price: 200 }), (20, street(100, 10))]);
     own(&mut game, a, &[20]);
+    game.board[20].deed_mut().unwrap().is_mortgaged = true;
+    game.players[0].jail_cards = vec![CardDeck::Chance];
     game.players[0].money = 199;
     let events = game.roll(a, (1, 2)).unwrap();
     assert!(events.contains(&GameEvent::WentBankrupt {
@@ -332,6 +453,8 @@ fn bankruptcy_by_tax_returns_everything_to_the_bank() {
     }));
     assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
     assert_eq!(game.board[20].owner(), None);
+    assert!(!game.board[20].is_mortgaged());
+    assert_eq!(game.decks.chance.len(), 1, "the card is back in its deck");
 }
 
 #[test]
@@ -380,7 +503,18 @@ fn timing_out_rolls_or_declines_for_the_player() {
     );
     let events = game.time_out((1, 2)).unwrap();
     assert_eq!(events[0], GameEvent::TurnTimedOut { player: a });
-    assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: b }));
+    assert_eq!(
+        events.last(),
+        Some(&GameEvent::AuctionStarted { position: 3 })
+    );
+    let events = game.time_out((1, 2)).unwrap();
+    assert_eq!(
+        events,
+        [
+            GameEvent::AuctionFailed { position: 3 },
+            GameEvent::TurnStarted { player: b },
+        ]
+    );
     assert_eq!(game.board[3].owner(), None);
 
     game.leave(a);
@@ -424,7 +558,7 @@ fn leaving_on_someone_elses_turn_does_not_move_the_turn() {
             position: 6
         })
     );
-    let events = game.decline(b).unwrap();
+    let events = game.buy(b).unwrap();
     assert_eq!(events.last(), Some(&GameEvent::TurnStarted { player: c }));
 }
 
@@ -443,94 +577,4 @@ fn when_one_player_is_left_they_win_whoever_had_the_turn() {
             ]
         );
     }
-}
-
-/// Follows a game from its events alone, the way a client does.
-struct Spectator {
-    money: HashMap<Uuid, u32>,
-    positions: HashMap<Uuid, usize>,
-}
-
-impl Spectator {
-    fn follow(&mut self, events: &[GameEvent]) {
-        for event in events {
-            match *event {
-                GameEvent::Moved { player, position } => {
-                    self.positions.insert(player, position);
-                }
-                GameEvent::SentToJail { player } => {
-                    let jail = MAP1.iter().position(|t| matches!(t, Tile::Jail));
-                    self.positions.insert(player, jail.unwrap());
-                }
-                GameEvent::GoMoneyReceived { player, amount } => self.earn(player, amount),
-                GameEvent::PropertyBought { player, position } => {
-                    self.spend(player, MAP1[position].price().unwrap());
-                }
-                GameEvent::RentPaid {
-                    player,
-                    owner,
-                    amount,
-                } => {
-                    self.spend(player, amount);
-                    self.earn(owner, amount);
-                }
-                GameEvent::TaxPaid { player, amount } => self.spend(player, amount),
-                GameEvent::WentBankrupt { player, .. } | GameEvent::PlayerLeft { player } => {
-                    self.money.insert(player, 0);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn earn(&mut self, player: Uuid, amount: u32) {
-        *self.money.get_mut(&player).unwrap() += amount;
-    }
-
-    fn spend(&mut self, player: Uuid, amount: u32) {
-        let money = self.money.get_mut(&player).unwrap();
-        *money = money.checked_sub(amount).expect("balance went negative");
-    }
-}
-
-#[test]
-fn random_games_never_break_and_can_be_followed_from_their_events() {
-    let mut finished = 0;
-    for seed in 0..100 {
-        let mut rng = StdRng::seed_from_u64(seed);
-        let ids: Vec<Uuid> = (0..rng.random_range(2..=6))
-            .map(|_| Uuid::new_v4())
-            .collect();
-        let mut game = Game::new(&ids, MAP1.clone(), rng.random_range(0..ids.len()));
-        let mut spectator = Spectator {
-            money: ids.iter().map(|&id| (id, STARTING_MONEY)).collect(),
-            positions: ids.iter().map(|&id| (id, 0)).collect(),
-        };
-
-        for _ in 0..3000 {
-            let player = game.current_player();
-            let events = match game.phase {
-                Phase::Over { .. } => break,
-                _ if rng.random_ratio(1, 1000) => game.leave(ids[rng.random_range(0..ids.len())]),
-                Phase::AwaitingRoll => {
-                    let dice = (rng.random_range(1..=6), rng.random_range(1..=6));
-                    game.roll(player, dice).unwrap()
-                }
-                Phase::AwaitingBuyDecision if rng.random_ratio(4, 5) => game.buy(player).unwrap(),
-                Phase::AwaitingBuyDecision => game.decline(player).unwrap(),
-            };
-            spectator.follow(&events);
-
-            for player in &game.players {
-                assert_eq!(spectator.money[&player.id], player.money);
-                assert_eq!(spectator.positions[&player.id], player.position);
-                if player.is_out {
-                    assert!(game.board.iter().all(|t| t.owner() != Some(player.id)));
-                }
-            }
-            assert!(game.is_over() || !game.current().is_out);
-        }
-        finished += usize::from(game.is_over());
-    }
-    assert!(finished > 30, "only {finished} games reached an end");
 }

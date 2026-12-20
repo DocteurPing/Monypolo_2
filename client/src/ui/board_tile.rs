@@ -1,3 +1,4 @@
+use crate::game_state::GamesState;
 use crate::screens::board::{TILE_HEIGHT, TILE_WIDTH};
 use crate::ui::theme;
 use bevy::asset::RenderAssetUsages;
@@ -80,10 +81,56 @@ pub(crate) struct TileEntity {
     pub(crate) price: Option<Entity>,
 }
 
+/// Takes the place of the grout line around a tile that stands out.
+#[derive(Component)]
+pub(crate) struct TileHighlight(usize);
+
+pub(crate) fn highlight_system(
+    state: Res<GamesState>,
+    mut highlights: Query<(&TileHighlight, &mut Visibility)>,
+) {
+    for (TileHighlight(position), mut visibility) in &mut highlights {
+        visibility.set_if_neq(if state.is_highlighted(*position) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+/// A house seen from the front, `size` wide and high, with its center on the
+/// origin.
+pub(crate) fn house_mesh(size: f32) -> Mesh {
+    let half = size / 2.0;
+    let wall = half * 0.75;
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![
+            [-wall, -half, 0.0],
+            [wall, -half, 0.0],
+            [wall, 0.0, 0.0],
+            [-wall, 0.0, 0.0],
+            // The roof
+            [half, 0.0, 0.0],
+            [0.0, half, 0.0],
+            [-half, 0.0, 0.0],
+        ],
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 7])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; 7])
+    .with_inserted_indices(Indices::U32(vec![0, 1, 2, 0, 2, 3, 6, 4, 5]))
+}
+
 /// The full name of a tile.
 pub(crate) fn tile_name(tile: &Tile) -> &str {
     match tile {
-        Tile::Property { name, .. } | Tile::Chance(name) => name,
+        Tile::Property { name, .. } => name,
+        Tile::Chance => "Chance",
+        Tile::CommunityChest => "Community Chest",
         Tile::Railroad { .. } => "Railroad",
         Tile::Utility { .. } => "Utility",
         Tile::Tax { .. } => "Tax",
@@ -96,7 +143,7 @@ pub(crate) fn tile_name(tile: &Tile) -> &str {
 }
 
 /// A name that is short enough to write on a tile.
-fn short_name(tile: &Tile) -> String {
+pub(crate) fn short_name(tile: &Tile) -> String {
     let name = tile_name(tile);
     if name.len() <= LONGEST_NAME {
         return name.to_owned();
@@ -110,18 +157,16 @@ fn short_name(tile: &Tile) -> String {
 
 /// Properties have the color of their group, which makes sets recognisable at
 /// a glance.
-pub(crate) fn tile_color(index: usize, tile: &Tile) -> Color {
+pub(crate) fn tile_color(tile: &Tile) -> Color {
     match tile {
         Tile::Go { .. } => theme::COLOR_SUCCESS,
         Tile::Jail => theme::COLOR_INFO,
         Tile::GoToJail => theme::COLOR_DANGER,
         Tile::FreeParking | Tile::Tax { .. } | Tile::LuxuryTax { .. } => theme::COLOR_WARNING,
-        Tile::Chance(_) => theme::COLOR_TILE_CHANCE,
+        Tile::Chance | Tile::CommunityChest => theme::COLOR_TILE_CHANCE,
         Tile::Railroad { .. } => theme::COLOR_TILE_DARK,
         Tile::Utility { .. } => theme::COLOR_TILE_UTILITY,
-        Tile::Property { .. } => {
-            theme::property_group_color(index).unwrap_or(theme::COLOR_TILE_NEUTRAL)
-        }
+        Tile::Property { group, .. } => theme::group_color(*group),
     }
 }
 
@@ -153,7 +198,7 @@ pub(crate) fn spawn_tile(
     translation: Vec3,
     board: Entity,
 ) -> TileEntity {
-    let color = tile_color(index, tile);
+    let color = tile_color(tile);
     let ink = theme::ink_for(color);
     let root = commands
         .spawn((
@@ -164,6 +209,14 @@ pub(crate) fn spawn_tile(
             ChildOf(board),
         ))
         .id();
+    commands.spawn((
+        Mesh2d(tile_meshes.outer.clone()),
+        MeshMaterial2d(materials.add(theme::COLOR_ACCENT_HOVER)),
+        Transform::from_xyz(0.0, 0.0, 0.05),
+        Visibility::Hidden,
+        TileHighlight(index),
+        ChildOf(root),
+    ));
     commands.spawn((
         Mesh2d(tile_meshes.face.clone()),
         MeshMaterial2d(materials.add(color)),

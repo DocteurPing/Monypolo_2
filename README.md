@@ -41,13 +41,30 @@ MONYPOLO_ADDRESS=192.168.1.20:8080 cargo run -p client
 Enter a name, choose how many players you want (2 to 6), and join. The game
 starts as soon as enough players have joined with the same choice.
 
-| Key   | Action                          |
-|-------|---------------------------------|
-| Space | Roll the dice                   |
-| B     | Buy the property you landed on  |
-| N     | Don't buy it                    |
+| Key   | Action                                                  |
+|-------|---------------------------------------------------------|
+| Space | Roll the dice                                           |
+| B     | Buy the tile you landed on, or bid the lowest amount    |
+| N     | Auction the tile instead, pass, or decline a trade      |
+| P     | Pay $50 to leave jail                                   |
+| C     | Use a card to leave jail                                |
+| T     | Trade, or cancel a trade                                |
+| Enter | Offer the trade                                         |
+| Y     | Accept a trade                                          |
 
-Point at a tile to see its price, rent and owner.
+Point at a tile to see its price, rent and owner. During your turn, click one of
+your tiles to build, sell houses, mortgage it or pay the mortgage back. While you
+put a trade together, click the tiles that should change hands.
+
+The rules are the usual ones:
+- A tile that its finder doesn't buy is auctioned. Everyone can bid.
+- A full color doubles the rent, and allows you to build houses. They have to be
+  spread evenly, and the fifth one is a hotel.
+- If you can't pay, you have to mortgage tiles, sell houses or trade. You are
+  bankrupt once that isn't enough.
+- Some things are simpler: the bank never runs out of houses, mortgaged tiles
+  change hands without a fee, and you can only build, mortgage and offer trades
+  (up to 3) during your own turn.
 
 ## Development
 The messages they exchange are defined in `shared/src/protocol.rs`.

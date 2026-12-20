@@ -2,13 +2,13 @@ use crate::communication::receive_messages;
 use crate::game_state::{GameUi, GamesState};
 use crate::screens::GameStateEnum;
 use crate::tools::despawn_screen;
-use crate::ui::board_tile::{self, board_text, initial, TileEntity};
+use crate::ui::board_tile::{self, board_text, house_mesh, initial, TileEntity};
 use crate::ui::buttons::{self, spawn_button, ActionButton, ButtonKind, LeaveButton};
 use crate::ui::live::{LiveText, ShownWhen};
 use crate::ui::{event_log, scoreboard, theme, tile_card, toast, turn_panel};
 use bevy::prelude::*;
 use bevy::sprite_render::MeshMaterial2d;
-use shared::board::Tile;
+use shared::board::{Tile, HOTEL};
 use shared::protocol::{ClientMessage, PlayerSnapshot};
 
 pub(crate) const TILE_WIDTH: f32 = 110.0; // Width of an isometric tile
@@ -64,6 +64,12 @@ const TOKEN_SHIFT_SECONDS: f32 = 0.2;
 /// The most that two dice can show.
 const LONGEST_WALK: usize = 12;
 const OWNER_BADGE_RADIUS: f32 = 8.5;
+const OWNER_BADGE_Y: f32 = -13.0;
+/// Houses stand above the name of a tile, where there is nothing else.
+const HOUSES_Y: f32 = 17.0;
+const HOUSE_SIZE: f32 = 9.0;
+const HOUSE_SPACING: f32 = 11.0;
+const HOTEL_SIZE: f32 = 12.0;
 const TILE_PULSE_SECONDS: f32 = 0.35;
 const TILE_PULSE_MAGNITUDE: f32 = 0.15;
 
@@ -185,8 +191,7 @@ fn animate_tile_pulses(
 }
 
 pub fn game_plugin(app: &mut App) {
-    app.init_resource::<tile_card::HoveredTile>()
-        .add_systems(OnEnter(GameStateEnum::Game), game_setup)
+    app.add_systems(OnEnter(GameStateEnum::Game), game_setup)
         .add_systems(OnExit(GameStateEnum::Game), despawn_screen::<OnGameScreen>)
         // Network messages and toasts (e.g. "Please enter a name") need to keep
         // flowing regardless of which screen is showing.
@@ -200,12 +205,12 @@ pub fn game_plugin(app: &mut App) {
                     buttons::action_button_system,
                     buttons::action_key_system,
                     buttons::leave_button_system,
-                    tile_card::hover_system,
+                    (tile_card::hover_system, tile_card::tile_click_system).chain(),
                 ),
                 (
                     scoreboard::scoreboard_system,
                     event_log::event_log_system,
-                    tile_card::tile_card_system,
+                    board_tile::highlight_system,
                     turn_panel::dice_system,
                     turn_panel::timer_system,
                     animate_token_moves,
@@ -286,7 +291,7 @@ pub(crate) fn game_setup(mut commands: Commands) {
                 height: Val::Percent(100.0),
                 ..default()
             },
-            ShownWhen(|state| state.game.is_some()),
+            ShownWhen::new(|state| state.game.is_some()),
             OnGameScreen,
             Name::new("Hud"),
         ))
@@ -303,7 +308,7 @@ pub(crate) fn game_setup(mut commands: Commands) {
                     right: Val::Px(theme::SPACING_MD),
                     ..default()
                 },
-                ShownWhen(|state| state.winner().is_none()),
+                ShownWhen::new(|state| state.winner().is_none()),
             ))
             .with_children(|corner| {
                 let size = Vec2::new(160.0, 40.0);
@@ -327,17 +332,17 @@ fn spawn_waiting_screen(commands: &mut Commands) {
                 ..default()
             },
             BackgroundColor(theme::COLOR_BACKGROUND),
-            ShownWhen(|state| state.game.is_none()),
+            ShownWhen::new(|state| state.game.is_none()),
             OnGameScreen,
             Name::new("WaitingScreen"),
         ))
         .with_children(|parent| {
             parent.spawn((
-                LiveText(waiting_text),
+                LiveText::new(waiting_text),
                 theme::heading_font(28.0),
                 TextColor(theme::COLOR_TEXT_PRIMARY),
             ));
-            let cancel = ActionButton(ClientMessage::LeaveQueue);
+            let cancel = ActionButton::sending(ClientMessage::LeaveQueue);
             let size = Vec2::new(170.0, 48.0);
             spawn_button(parent, "Cancel", ButtonKind::Secondary, size, cancel);
         });
@@ -481,34 +486,79 @@ pub(crate) fn spawn_token(
         .id()
 }
 
+/// What the marker of an owner shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OwnerMark {
+    pub(crate) seat: usize,
+    pub(crate) houses: u8,
+    pub(crate) is_mortgaged: bool,
+}
+
 /// Marks a tile with its owner's color and initial, like on their token. It
-/// takes the place of the price.
+/// takes the place of the price. If the tile is mortgaged, only the rim has the
+/// color. The houses are part of the marker.
 pub(crate) fn spawn_owner_marker(
     tile: Entity,
-    seat: usize,
+    mark: OwnerMark,
     owner: &PlayerSnapshot,
     ui: &mut GameUi,
 ) -> Entity {
-    let color = theme::player_color(seat);
-    let outline = ui.meshes.add(Circle::new(OWNER_BADGE_RADIUS + 1.5));
+    let color = theme::player_color(mark.seat);
+    let (rim, fill, ink) = if mark.is_mortgaged {
+        (color, theme::COLOR_TILE_GROUT, theme::COLOR_TEXT_PRIMARY)
+    } else {
+        (theme::COLOR_TILE_GROUT, color, theme::ink_for(color))
+    };
     let badge = (
         Mesh2d(ui.meshes.add(Circle::new(OWNER_BADGE_RADIUS))),
-        MeshMaterial2d(ui.materials.add(color)),
+        MeshMaterial2d(ui.materials.add(fill)),
         Transform::from_xyz(0.0, 0.0, 0.1),
     );
-    let ink = theme::ink_for(color);
     let letter = board_text(initial(&owner.name), 11.0, ink, Vec3::Z * 0.2);
-    ui.commands
+    let marker = ui
+        .commands
         .spawn((
-            Mesh2d(outline),
-            MeshMaterial2d(ui.materials.add(theme::COLOR_TILE_GROUT)),
-            Transform::from_xyz(0.0, -13.0, 0.3),
+            Mesh2d(ui.meshes.add(Circle::new(OWNER_BADGE_RADIUS + 1.5))),
+            MeshMaterial2d(ui.materials.add(rim)),
+            Transform::from_xyz(0.0, OWNER_BADGE_Y, 0.3),
             Name::new("OwnershipMarker"),
             ChildOf(tile),
         ))
         .with_child(badge)
         .with_child(letter)
-        .id()
+        .id();
+    if mark.houses > 0 {
+        spawn_houses(marker, mark.houses, ui);
+    }
+    marker
+}
+
+fn spawn_houses(marker: Entity, houses: u8, ui: &mut GameUi) {
+    let (count, size, color, name) = if houses >= HOTEL {
+        (1, HOTEL_SIZE, theme::COLOR_HOTEL, "Hotel")
+    } else {
+        (houses, HOUSE_SIZE, theme::COLOR_HOUSE, "House")
+    };
+    let outline = ui.meshes.add(house_mesh(size + 3.5));
+    let outline_color = ui.materials.add(theme::COLOR_TILE_GROUT);
+    let house = ui.meshes.add(house_mesh(size));
+    let house_color = ui.materials.add(color);
+    for index in 0..count {
+        let x = (f32::from(index) - f32::from(count - 1) / 2.0) * HOUSE_SPACING;
+        ui.commands
+            .spawn((
+                Mesh2d(outline.clone()),
+                MeshMaterial2d(outline_color.clone()),
+                Transform::from_xyz(x, HOUSES_Y - OWNER_BADGE_Y, 0.1 + f32::from(index) * 0.01),
+                Name::new(name),
+                ChildOf(marker),
+            ))
+            .with_child((
+                Mesh2d(house.clone()),
+                MeshMaterial2d(house_color.clone()),
+                Transform::from_xyz(0.0, 0.0, 0.005),
+            ));
+    }
 }
 
 #[cfg(test)]

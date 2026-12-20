@@ -1,6 +1,7 @@
 use crate::client::{Client, Outbox};
+use crate::rules::Game;
 use crate::session::{roll_dice, Session, TimeLimits};
-use shared::protocol::{ClientMessage, Rejection, ServerMessage, PLAYERS_PER_GAME};
+use shared::protocol::{ClientMessage, GameEvent, Rejection, ServerMessage, PLAYERS_PER_GAME};
 use std::collections::HashMap;
 use std::mem;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -128,17 +129,9 @@ impl Lobby {
                 client.outbox.send(&ServerMessage::GameLeft);
                 Ok(())
             }
-            ClientMessage::Roll => self.in_session(player, now, |s| {
-                s.play(now, |g| g.roll(player, roll_dice()))
-            }),
-            ClientMessage::Buy => self.in_session(player, now, |s| s.play(now, |g| g.buy(player))),
-            ClientMessage::Decline => {
-                self.in_session(player, now, |s| s.play(now, |g| g.decline(player)))
-            }
             ClientMessage::Rematch => self.in_session(player, now, |s| s.ask_rematch(player)),
-            #[cfg(debug_assertions)]
-            ClientMessage::DebugTakeAllProperties => self.in_session(player, now, |s| {
-                s.play(now, |g| g.debug_take_all_properties(player))
+            message => self.in_session(player, now, |session| {
+                session.play(now, |game| play(game, player, message))
             }),
         }
     }
@@ -233,6 +226,38 @@ impl Lobby {
 
     fn session_of(&self, player: Uuid) -> Option<usize> {
         self.sessions.iter().position(|session| session.has(player))
+    }
+}
+
+/// Does what a player asks for in their game.
+fn play(
+    game: &mut Game,
+    player: Uuid,
+    message: ClientMessage,
+) -> Result<Vec<GameEvent>, Rejection> {
+    match message {
+        ClientMessage::Roll => game.roll(player, roll_dice()),
+        ClientMessage::Buy => game.buy(player),
+        ClientMessage::Decline => game.decline(player),
+        ClientMessage::PayJailFine => game.pay_jail_fine(player),
+        ClientMessage::UseJailCard => game.use_jail_card(player),
+        ClientMessage::Build { position } => game.build(player, position),
+        ClientMessage::SellHouse { position } => game.sell_house(player, position),
+        ClientMessage::Mortgage { position } => game.mortgage(player, position),
+        ClientMessage::LiftMortgage { position } => game.lift_mortgage(player, position),
+        ClientMessage::Bid { amount } => game.bid(player, amount),
+        ClientMessage::PassAuction => game.pass_auction(player),
+        ClientMessage::OfferTrade { to, give, take } => game.offer_trade(player, to, give, take),
+        ClientMessage::AnswerTrade { id, accept } => game.answer_trade(player, id, accept),
+        ClientMessage::WithdrawTrade => game.withdraw_trade(player),
+        #[cfg(debug_assertions)]
+        ClientMessage::DebugTakeAllProperties => game.debug_take_all_properties(player),
+        // These are not about the game itself.
+        ClientMessage::Hello { .. }
+        | ClientMessage::JoinQueue { .. }
+        | ClientMessage::LeaveQueue
+        | ClientMessage::LeaveGame
+        | ClientMessage::Rematch => Err(Rejection::NotNow),
     }
 }
 

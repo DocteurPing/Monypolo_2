@@ -10,6 +10,10 @@ use shared::protocol::{
 };
 use uuid::Uuid;
 
+/// A trade with more tiles than this only names some of them, as the log doesn't
+/// have room for all.
+const MOST_TILES: usize = 4;
+
 /// The line in the log for an event, or `None` if the screen already shows it.
 pub(crate) fn describe_event(
     event: &GameEvent,
@@ -194,7 +198,13 @@ fn describe_items(items: &TradeItems, game: &GameSnapshot) -> String {
         parts.push(format!("${}", items.money));
     }
     let tiles = items.tiles.iter().filter_map(|&tile| game.board.get(tile));
-    parts.extend(tiles.map(|tile| tile_name(tile).to_owned()));
+    let mut names: Vec<_> = tiles.map(|tile| tile_name(tile).to_owned()).collect();
+    if names.len() > MOST_TILES {
+        let hidden = names.len() - (MOST_TILES - 1);
+        names.truncate(MOST_TILES - 1);
+        names.push(format!("{hidden} more tiles"));
+    }
+    parts.extend(names);
     if items.jail_cards > 0 {
         parts.push(jail_cards(items.jail_cards));
     }
@@ -266,4 +276,4 @@ pub(crate) fn describe_rejection(reason: Rejection) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

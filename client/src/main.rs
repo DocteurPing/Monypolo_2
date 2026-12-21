@@ -15,6 +15,7 @@ mod network_tests;
 mod picture_tests;
 #[cfg(test)]
 mod playthrough_tests;
+mod saved;
 mod screens;
 #[cfg(test)]
 mod test_client;
@@ -25,15 +26,20 @@ mod ui;
 mod window_tests;
 
 use crate::communication::start_network;
+use crate::saved::SaveFile;
 use bevy::prelude::*;
-use shared::protocol::server_address;
+use shared::protocol::address_from_environment;
 
 #[tokio::main]
 async fn main() {
-    let (receiver, sender) = start_network(server_address());
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(app::window()));
-    app::add_game(&mut app, receiver, sender);
+
+    // Only here, so that tests can't touch what the player has saved.
+    let folder = dirs::config_dir().map(|folder| folder.join("Monypolo"));
+    let file = SaveFile::open(folder.as_deref());
+    let (state, receiver, sender) = start_network(file, address_from_environment());
+    app::add_game(&mut app, state, receiver, sender);
 
     #[cfg(debug_assertions)]
     app.add_plugins(inspector::inspector_plugin);

@@ -42,24 +42,37 @@ fn offer(client: &mut Client, is_mine: bool) -> Trade {
     trade
 }
 
+fn click_line(client: &mut Client, side: Side, text: &str) {
+    let button = line_button(client.state(), side, text);
+    client.click(&button);
+}
+
+/// The texts and values of the lines on one side.
+fn lines(client: &mut Client, side: Side) -> Vec<(String, String)> {
+    let lines = lines_of(client.state(), side).into_iter();
+    lines.map(|line| (line.text, line.value)).collect()
+}
+
 #[test]
 fn a_trade_is_put_together_on_the_board() {
     let mut client = trader();
     let to = client.other;
     client.click("Trade (T)");
     assert!(client.shows("Trade with Other"));
-    assert!(client.shows("none of your tiles") && client.shows("no tiles of Other"));
+    assert!(client.shows("You give") && client.shows("Other gives"));
+    assert!(client.shows("Click your tiles on the board to add them"));
+    assert!(client.shows("Click the tiles of Other on the board"));
     assert!(!client.has_button("Offer (Enter)"), "nothing to offer");
     assert!(!client.has_button("Roll (Space)"));
-    assert!(!client.has_button("Other player"), "there is only one");
-    assert!(!client.has_button("You give jail card"), "there is none");
+    assert!(!client.has_button("Partner 1"), "there is only one");
+    assert!(!client.shows("Add your jail card"), "there is none");
 
     client.click_tile(1);
     client.click_tile(3);
     client.click("Give +100");
     client.click("Give -10");
-    client.click("You get jail card");
-    for text in ["Mediterranean", "Baltic Avenue", "$90"] {
+    click_line(&mut client, Side::Take, "Add their jail card");
+    for text in ["Mediterranean", "Baltic Avenue", "$60", "$90", "Jail card"] {
         assert!(client.shows(text), "{text}");
     }
     assert!(client.state().is_highlighted(1) && client.state().is_highlighted(3));
@@ -92,7 +105,7 @@ fn an_offer_waits_for_the_answer() {
     client.click("Trade (T)");
     client.click_tile(1);
     client.click("Give +100");
-    client.click("You get jail card");
+    click_line(&mut client, Side::Take, "Add their jail card");
     offer(&mut client, true);
     assert!(!client.shows("Trade with Other"), "it was sent");
     assert!(client.shows("Other is looking at your offer. It ends when you go on."));
@@ -107,12 +120,15 @@ fn an_offer_is_shown_from_the_own_point_of_view() {
     let mut client = trader();
     offer(&mut client, false);
     assert!(client.shows("Offer from Other"));
-    let lines = |side| {
-        let lines = lines_of(client.state(), side).into_iter();
-        lines.map(|line| line.text).collect::<Vec<_>>()
-    };
-    assert_eq!(lines(Side::Give), ["a jail card"]);
-    assert_eq!(lines(Side::Take), ["$100", "Baltic Avenue"]);
+    assert!(client.shows("You give") && client.shows("Other gives"));
+    let line = |text: &str, value: &str| (text.to_owned(), value.to_owned());
+    assert_eq!(lines(&mut client, Side::Give), [line("Jail card", "")]);
+    let take = [line("Money", "$100"), line("Baltic Avenue", "$60")];
+    assert_eq!(lines(&mut client, Side::Take), take);
+    assert!(
+        !client.has_button("Give line 0"),
+        "an offer can't be changed"
+    );
     assert!(client.state().is_highlighted(3));
     // Clicking only shows the tile.
     client.click_tile(1);
@@ -177,9 +193,14 @@ fn the_partner_can_be_chosen() {
     });
     client.click("Trade (T)");
     assert!(client.shows("Trade with Other"));
-    client.click("Other player");
+    client.click_tile(3);
+    assert!(!client.has_button("Partner 0"), "this player");
+    assert!(!client.has_button("Partner 2"), "out of the game");
+    client.click("Partner 3");
     assert!(client.shows("Trade with Third"));
-    client.click("Other player");
+    assert!(client.shows("Third has no tiles to trade"));
+    assert!(!client.shows("Baltic Avenue"), "it isn't theirs");
+    client.click("Partner 1");
     assert!(client.shows("Trade with Other"));
 }
 
@@ -197,19 +218,93 @@ fn long_lists_are_cut_short() {
     for tile in tiles {
         client.click_tile(tile);
     }
-    assert!(client.shows("Connecticut"));
-    assert!(!client.shows("St. Charles"));
-    assert!(client.shows("and 4 more"));
+    // One line is kept for adding the jail card.
+    assert!(client.shows("Vermont"));
+    assert!(!client.shows("Connecticut"));
+    assert!(client.shows("and 5 more"));
+    assert!(client.shows("Add their jail card"));
 }
 
 #[test]
-fn every_tile_fits_into_its_column() {
+fn every_tile_fits_into_its_line() {
     let client = Client::new();
+    let room = LINE_WIDTH - 2.0 * LINE_PADDING - SWATCH_SIZE - 2.0 * LINE_GAP;
+    let value = fonts::em_width(WIDEST_VALUE) * VALUE_FONT_SIZE;
     for tile in &client.snapshot().board {
-        let text = format!("{} (mortgaged)", short_name(tile));
-        let width = crate::ui::fonts::em_width(&text) * LINE_FONT_SIZE;
-        assert!(SWATCH_SIZE + LINE_GAP + width <= COLUMN_WIDTH, "{text}");
+        let name = short_name(tile);
+        let width = fonts::em_width(&name) * LINE_FONT_SIZE;
+        assert!(width + value <= room, "{name}");
     }
+    for text in ["Add their jail card", "2 jail cards"] {
+        assert!(fonts::em_width(text) * LINE_FONT_SIZE <= room, "{text}");
+    }
+}
+
+#[test]
+fn the_longest_name_fits_on_a_slip() {
+    let name = fonts::fit_width(&"W".repeat(20), BAND_NAME_WIDTH);
+    let room = SLIP_WIDTH - 2.0 * (SLIP_PADDING + SLIP_BORDER);
+    for (title, money) in [
+        (format!("{name} gives"), "has $99999"),
+        ("You give".to_owned(), "you have $99999"),
+    ] {
+        // A bolder font is a bit wider.
+        let title = fonts::em_width(&title) * 13.0 * 1.06;
+        let money = fonts::em_width(money) * VALUE_FONT_SIZE;
+        assert!(title + theme::SPACING_SM + money <= room, "{money}");
+    }
+}
+
+#[test]
+fn lines_take_things_out_again() {
+    let mut client = trader();
+    client.click("Trade (T)");
+    client.click_tile(1);
+    client.click_tile(5);
+    client.click_tile(3);
+    click_line(&mut client, Side::Take, "Add their jail card");
+    click_line(&mut client, Side::Give, "Mediterranean");
+    assert!(!client.shows("Mediterranean"));
+    assert!(!client.state().is_highlighted(1));
+    assert!(client.state().is_highlighted(5));
+    click_line(&mut client, Side::Take, "Jail card");
+    assert!(client.shows("Add their jail card"));
+    let draft = client.state().trade_draft.clone().unwrap();
+    assert_eq!(
+        (draft.give, draft.take),
+        (items(0, &[5], 0), items(0, &[3], 0))
+    );
+}
+
+#[test]
+fn the_board_shows_what_can_be_traded() {
+    let mut client = trader();
+    let third = uuid::Uuid::new_v4();
+    client.update(|game| {
+        let mut player = game.players[1].clone();
+        player.id = third;
+        game.players.push(player);
+        game.board[6].set_owner(Some(third));
+    });
+    let out = |client: &mut Client, position| client.state().is_out_of_trade(position);
+    assert!(!out(&mut client, 39), "only while trading");
+    client.click("Trade (T)");
+    for (position, is_out) in [(1, false), (3, false), (6, true), (39, true), (0, true)] {
+        assert_eq!(out(&mut client, position), is_out, "{position}");
+    }
+    client.click("Partner 2");
+    assert!(!out(&mut client, 6) && out(&mut client, 3));
+}
+
+#[test]
+fn an_empty_side_says_what_can_go_there() {
+    let mut client = Client::in_game();
+    client.update(|game| game.players[0].jail_cards = 1);
+    client.click("Trade (T)");
+    assert!(client.shows("You have no tiles to trade"));
+    assert!(client.shows("Add your jail card"));
+    assert!(client.shows("Other has no tiles to trade"));
+    assert!(!client.shows("Add their jail card"));
 }
 
 #[test]
@@ -247,7 +342,7 @@ fn trades_are_only_offered_to_players_with_a_card_to_give() {
 fn both_sides_have_to_give_something() {
     let mut client = trader();
     client.click("Trade (T)");
-    assert!(client.shows("Click tiles on the board, or add money, on both sides"));
+    assert!(client.shows("Choose what you give, and what you get for it"));
     client.click("Give +10");
     assert!(client.shows("Add what you want from Other in return"));
     assert!(!client.has_button("Offer (Enter)"), "it would be a gift");
@@ -256,6 +351,6 @@ fn both_sides_have_to_give_something() {
     assert!(client.shows("Add what you give Other for it"));
     assert!(!client.has_button("Offer (Enter)"), "it would be begging");
     client.click_tile(5);
-    assert!(client.shows("Click tiles to add or remove them"));
+    assert!(client.shows("Ready to offer. Click a line to take it out."));
     assert!(client.has_button("Offer (Enter)"));
 }

@@ -222,7 +222,7 @@ fn big_trade(client: &Client, is_mine: bool) -> Trade {
 pub(crate) type Scene = (&'static str, fn(&mut Client));
 
 /// Every screen with the most that it can show. They all start in the menu.
-pub(crate) const SCENES: [Scene; 22] = [
+pub(crate) const SCENES: [Scene; 23] = [
     ("choosing a game", |_| {}),
     ("a code that doesn't work", |client| {
         client.click("Join"); // Without a code.
@@ -305,9 +305,23 @@ pub(crate) const SCENES: [Scene; 22] = [
         for tile in trade.give.tiles.into_iter().chain(trade.take.tiles) {
             client.click_tile(tile);
         }
-        for button in ["Give +100", "Take +100", "Give +10", "You give jail card"] {
+        for button in ["Give +100", "Take +100", "Give +10"] {
             client.click(button);
         }
+        let side = crate::trade_draft::Side::Give;
+        let button =
+            crate::ui::trade_panel::line_button(client.state(), side, "Add your jail card");
+        client.click(&button);
+    }),
+    ("a small trade", |client| {
+        join(client, |game| {
+            game.board[8].deed_mut().unwrap().is_mortgaged = true
+        });
+        client.click("Trade (T)");
+        for tile in [6, 8, 1] {
+            client.click_tile(tile);
+        }
+        client.click("Take +100");
     }),
     ("a trade that was offered", |client| {
         let trade = big_trade(client, false);

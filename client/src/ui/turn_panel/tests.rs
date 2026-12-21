@@ -139,7 +139,10 @@ fn the_panel_tells_what_the_others_are_doing() {
     );
     assert_says(
         panel(|game| offer(game, 1, 0)),
-        ("Offer from Other", "You have $1234"),
+        (
+            "Offer from Other",
+            "The tiles in this offer are marked on the board",
+        ),
     );
     assert_says(
         panel(|game| {

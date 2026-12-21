@@ -9,8 +9,8 @@ use crate::trade_draft::{Side, TradeDraft};
 use shared::board::Tile;
 use shared::estate;
 use shared::protocol::{
-    ClientMessage, GameSnapshot, Phase, Rejection, RoomSnapshot, JAIL_FINE, MIN_RAISE,
-    PLAYERS_PER_GAME,
+    ClientMessage, GameSnapshot, Phase, PlayerSnapshot, Rejection, RoomSnapshot, JAIL_FINE,
+    MIN_RAISE, PLAYERS_PER_GAME,
 };
 use uuid::Uuid;
 
@@ -19,10 +19,12 @@ pub(crate) enum Action {
     Send(ClientMessage),
     OpenTrade,
     CloseTrade,
-    /// Trades with the next player instead.
-    NextPartner,
+    /// Trades with this player instead.
+    ChoosePartner(Uuid),
     ChangeMoney(Side, i32),
     ToggleJailCard(Side),
+    /// Adds a tile to the trade, or takes it out again.
+    ToggleTile(usize),
 }
 
 /// Does something, or asks the server to do it.
@@ -42,11 +44,9 @@ pub(crate) fn act(action: Action, state: &mut GamesState, sender: &MessageSender
             state.trade_draft = next_partner(state, state.id).map(TradeDraft::new);
         }
         Action::CloseTrade => state.trade_draft = None,
-        Action::NextPartner => {
-            let partner = state.trade_draft.as_ref().map(|draft| draft.partner);
-            let next = partner.and_then(|partner| next_partner(state, partner));
-            if let (Some(draft), Some(next)) = (&mut state.trade_draft, next) {
-                draft.change_partner(next);
+        Action::ChoosePartner(partner) => {
+            if let Some(draft) = &mut state.trade_draft {
+                draft.change_partner(partner);
             }
         }
         Action::ChangeMoney(side, by) => {
@@ -58,6 +58,12 @@ pub(crate) fn act(action: Action, state: &mut GamesState, sender: &MessageSender
             if let Some(draft) = &mut state.trade_draft {
                 let items = draft.items_mut(side);
                 items.jail_cards = u8::from(items.jail_cards == 0);
+            }
+        }
+        Action::ToggleTile(position) => {
+            if let (Some(draft), Some(game)) = (&mut state.trade_draft, &state.game) {
+                // Only offered for tiles that can be traded.
+                let _ = draft.toggle_tile(position, game, state.id);
             }
         }
     }
@@ -79,7 +85,13 @@ pub(crate) fn start_room(state: &GamesState) -> Option<Action> {
     )
 }
 
-/// The next player after this one that it is possible to trade with.
+/// The players that this one can trade with, in the order of their seats.
+pub(crate) fn partners(game: &GameSnapshot, me: Uuid) -> impl Iterator<Item = &PlayerSnapshot> {
+    let players = game.players.iter();
+    players.filter(move |player| player.id != me && !player.is_out)
+}
+
+/// The first player after this one that it is possible to trade with.
 fn next_partner(state: &GamesState, after: Uuid) -> Option<Uuid> {
     let players = &state.game.as_ref()?.players;
     let seat = players.iter().position(|player| player.id == after)?;
@@ -237,17 +249,22 @@ pub(crate) fn close_trade(state: &GamesState) -> Option<Action> {
     Some(Action::CloseTrade)
 }
 
-pub(crate) fn change_partner(state: &GamesState) -> Option<Action> {
-    my_turn(state, Center::TradeDraft)?;
-    let partner = state.trade_draft.as_ref()?.partner;
-    let has_others = next_partner(state, partner) != Some(partner);
-    has_others.then_some(Action::NextPartner)
+/// Trades with the player in this seat instead. Only when there is a choice.
+pub(crate) fn choose_partner(state: &GamesState, seat: usize) -> Option<Action> {
+    let game = my_turn(state, Center::TradeDraft)?;
+    let player = game.players.get(seat)?;
+    let is_partner = partners(game, state.id).any(|partner| partner.id == player.id);
+    let has_choice = partners(game, state.id).nth(1).is_some();
+    (is_partner && has_choice).then_some(Action::ChoosePartner(player.id))
 }
 
-pub(crate) fn toggle_jail_card(state: &GamesState, side: Side) -> Option<Action> {
+/// Puts the jail card of the giver into the trade, if they have one.
+pub(crate) fn add_jail_card(state: &GamesState, side: Side) -> Option<Action> {
     let game = my_turn(state, Center::TradeDraft)?;
-    let giver = state.trade_draft.as_ref()?.giver(side, state.id);
-    (game.player(giver)?.jail_cards > 0).then_some(Action::ToggleJailCard(side))
+    let draft = state.trade_draft.as_ref()?;
+    let has_card = game.player(draft.giver(side, state.id))?.jail_cards > 0;
+    let is_in = draft.items(side).jail_cards > 0;
+    (has_card && !is_in).then_some(Action::ToggleJailCard(side))
 }
 
 pub(crate) fn offer_trade(state: &GamesState) -> Option<Action> {

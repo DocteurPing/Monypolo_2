@@ -148,16 +148,31 @@ pub(crate) struct TileEntity {
 #[derive(Component)]
 pub(crate) struct TileHighlight(usize);
 
+/// Darkens a tile, with everything on it.
+#[derive(Component)]
+pub(crate) struct TileDim(usize);
+
+/// How dark a tile gets when it has no part in a trade.
+const DIM: f32 = 0.6;
+
+fn shown_if(is_shown: bool) -> Visibility {
+    if is_shown {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    }
+}
+
 pub(crate) fn highlight_system(
     state: Res<GamesState>,
-    mut highlights: Query<(&TileHighlight, &mut Visibility)>,
+    mut highlights: Query<(&TileHighlight, &mut Visibility), Without<TileDim>>,
+    mut dims: Query<(&TileDim, &mut Visibility), Without<TileHighlight>>,
 ) {
     for (TileHighlight(position), mut visibility) in &mut highlights {
-        visibility.set_if_neq(if state.is_highlighted(*position) {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        visibility.set_if_neq(shown_if(state.is_highlighted(*position)));
+    }
+    for (TileDim(position), mut visibility) in &mut dims {
+        visibility.set_if_neq(shown_if(state.is_out_of_trade(*position)));
     }
 }
 
@@ -302,6 +317,15 @@ pub(crate) fn spawn_tile(
         Mesh2d(tile_meshes.face.clone()),
         MeshMaterial2d(materials.add(color)),
         Transform::from_xyz(0.0, 0.0, 0.1),
+        ChildOf(root),
+    ));
+    // Above the owner's marker and the houses.
+    commands.spawn((
+        Mesh2d(tile_meshes.outer.clone()),
+        MeshMaterial2d(materials.add(theme::COLOR_TILE_GROUT.with_alpha(DIM))),
+        Transform::from_xyz(0.0, 0.0, 0.8),
+        Visibility::Hidden,
+        TileDim(index),
         ChildOf(root),
     ));
 

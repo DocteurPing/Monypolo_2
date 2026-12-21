@@ -1,7 +1,7 @@
 //! Parts of the interface that follow the state of the game by themselves.
 
 use crate::game_state::GamesState;
-use crate::ui::buttons::ActionButton;
+use crate::ui::buttons::{ActionButton, ButtonKind};
 use bevy::prelude::*;
 
 /// The size the interface is designed for. It is scaled to fit other sizes.
@@ -53,6 +53,10 @@ live_component!(
     #[require(Node)]
     LiveBackground(Color)
 );
+live_component!(
+    /// Keeps the look of a button, such as whether it is the one chosen.
+    LiveKind(ButtonKind)
+);
 
 pub(crate) fn live_plugin(app: &mut App) {
     app.add_systems(Update, scale_to_fit).add_systems(
@@ -97,12 +101,16 @@ fn update_colors(
     state: Res<GamesState>,
     mut texts: Query<(&LiveTextColor, &mut TextColor)>,
     mut nodes: Query<(&LiveBackground, &mut BackgroundColor)>,
+    mut kinds: Query<(&LiveKind, &mut ButtonKind)>,
 ) {
     for (LiveTextColor(color), mut text) in &mut texts {
         text.set_if_neq(TextColor(color.get(&state)));
     }
     for (LiveBackground(color), mut background) in &mut nodes {
         background.set_if_neq(BackgroundColor(color.get(&state)));
+    }
+    for (LiveKind(kind), mut current) in &mut kinds {
+        current.set_if_neq(kind.get(&state));
     }
 }
 

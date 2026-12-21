@@ -22,6 +22,8 @@ const BUTTON_SIZE: Vec2 = Vec2::new(150.0, 48.0);
 const RAISES: [u32; 3] = [MIN_RAISE, 50, 100];
 /// How wide a name in a headline can be, in multiples of the font size.
 const NAME_WIDTH: f32 = 8.0;
+/// Trades have the least room, as they need the most of the board.
+const TRADE_NAME_WIDTH: f32 = 6.5;
 const CARD_WIDTH: f32 = 300.0;
 const TIMER_WIDTH: f32 = 240.0;
 /// From here on the timer is red.
@@ -166,18 +168,13 @@ fn spawn_actions(actions: &mut ChildSpawnerCommands) {
         ),
         ("Offer (Enter)", ButtonKind::Primary, actions::offer_trade),
     ];
-    let after: [(&str, ButtonKind, Possible); 9] = [
+    let after: [(&str, ButtonKind, Possible); 8] = [
         ("Pass (N)", ButtonKind::Secondary, actions::pass_auction),
         ("Trade (T)", ButtonKind::Secondary, actions::open_trade),
         (
             "Withdraw (T)",
             ButtonKind::Secondary,
             actions::withdraw_trade,
-        ),
-        (
-            "Other player",
-            ButtonKind::Secondary,
-            actions::change_partner,
         ),
         ("Cancel (T)", ButtonKind::Secondary, actions::close_trade),
         ("Accept (Y)", ButtonKind::Primary, |state| {
@@ -378,8 +375,7 @@ pub(crate) fn dice_system(
     }
 }
 
-/// The name, or its start if it is long: the headlines of trades are where the
-/// board has the least room.
+/// The name, or its start if it is long.
 fn short_name(name: &str) -> String {
     fonts::fit_width(name, NAME_WIDTH)
 }
@@ -397,10 +393,15 @@ fn headline(state: &GamesState) -> Option<String> {
         (_, Phase::Auction { position, .. }) => {
             format!("Auction: {}", tile_name(game.board.get(*position)?))
         }
-        (Center::TradeOffer, _) => format!("Offer from {}", short_name(&current.name)),
+        (Center::TradeOffer, _) => {
+            format!(
+                "Offer from {}",
+                fonts::fit_width(&current.name, TRADE_NAME_WIDTH)
+            )
+        }
         (Center::TradeDraft, _) => {
-            let partner = state.trade_draft.as_ref()?.partner;
-            format!("Trade with {}", short_name(player_name(game, partner)))
+            let partner = player_name(game, state.trade_draft.as_ref()?.partner);
+            format!("Trade with {}", fonts::fit_width(partner, TRADE_NAME_WIDTH))
         }
         (_, Phase::AwaitingPayment { amount, creditor }) if is_mine => match creditor {
             Some(creditor) => {
@@ -433,7 +434,8 @@ fn detail(state: &GamesState) -> Option<String> {
         },
         _ if me.is_out => "You are bankrupt, but you can keep watching".to_owned(),
         Center::Auction => auction_detail(state)?,
-        Center::TradeOffer => format!("You have ${}", me.money),
+        // What both players have is on the slips already.
+        Center::TradeOffer => "The tiles in this offer are marked on the board".to_owned(),
         Center::TradeDraft => draft_detail(state)?,
         Center::Turn if game.current_player == me.id => my_turn_detail(state)?,
         Center::Turn => their_turn_detail(state)?,
@@ -443,12 +445,12 @@ fn detail(state: &GamesState) -> Option<String> {
 /// What is still missing before the trade can be offered.
 fn draft_detail(state: &GamesState) -> Option<String> {
     let draft = state.trade_draft.as_ref()?;
-    let partner = player_name(state.game.as_ref()?, draft.partner);
+    let partner = short_name(player_name(state.game.as_ref()?, draft.partner));
     Some(match (draft.give.is_empty(), draft.take.is_empty()) {
-        (true, true) => "Click tiles on the board, or add money, on both sides".to_owned(),
+        (true, true) => "Choose what you give, and what you get for it".to_owned(),
         (true, false) => format!("Add what you give {partner} for it"),
         (false, true) => format!("Add what you want from {partner} in return"),
-        (false, false) => "Click tiles to add or remove them".to_owned(),
+        (false, false) => "Ready to offer. Click a line to take it out.".to_owned(),
     })
 }
 
@@ -456,7 +458,7 @@ fn my_turn_detail(state: &GamesState) -> Option<String> {
     let game = state.game.as_ref()?;
     let me = state.me()?;
     if let Some(trade) = &game.trade {
-        let partner = player_name(game, trade.to);
+        let partner = short_name(player_name(game, trade.to));
         return Some(format!(
             "{partner} is looking at your offer. It ends when you go on."
         ));
@@ -493,7 +495,7 @@ fn their_turn_detail(state: &GamesState) -> Option<String> {
         return Some("They lost the connection".to_owned());
     }
     if let Some(trade) = &game.trade {
-        let partner = player_name(game, trade.to);
+        let partner = short_name(player_name(game, trade.to));
         return Some(format!("Waiting for {partner} to answer an offer"));
     }
     Some(match game.phase {

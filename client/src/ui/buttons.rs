@@ -19,6 +19,8 @@ pub(crate) enum ButtonKind {
     /// The current choice out of several.
     Selected,
     Danger,
+    /// On cream paper, like the title deeds.
+    Paper,
 }
 
 impl ButtonKind {
@@ -27,6 +29,9 @@ impl ButtonKind {
             (ButtonKind::Primary, Interaction::None) => theme::COLOR_ACCENT,
             (ButtonKind::Primary, Interaction::Hovered) => theme::COLOR_ACCENT_HOVER,
             (ButtonKind::Primary, Interaction::Pressed) => theme::COLOR_ACCENT_PRESSED,
+            (ButtonKind::Paper, Interaction::None) => Color::NONE,
+            (ButtonKind::Paper, Interaction::Hovered) => theme::COLOR_DEED_EDGE.with_alpha(0.22),
+            (ButtonKind::Paper, Interaction::Pressed) => theme::COLOR_DEED_EDGE.with_alpha(0.4),
             (_, Interaction::None) => theme::COLOR_PANEL,
             (_, Interaction::Hovered) => theme::BUTTON_HOVERED,
             (_, Interaction::Pressed) => theme::BUTTON_PRESSED,
@@ -38,6 +43,7 @@ impl ButtonKind {
             ButtonKind::Primary | ButtonKind::Selected => theme::COLOR_ACCENT,
             ButtonKind::Secondary => theme::COLOR_PANEL_BORDER,
             ButtonKind::Danger => theme::COLOR_DANGER,
+            ButtonKind::Paper => theme::COLOR_DEED_EDGE,
         }
     }
 
@@ -47,6 +53,7 @@ impl ButtonKind {
             ButtonKind::Secondary => theme::COLOR_TEXT_PRIMARY,
             ButtonKind::Selected => theme::COLOR_ACCENT,
             ButtonKind::Danger => theme::COLOR_DANGER_TEXT,
+            ButtonKind::Paper => theme::COLOR_DEED_INK,
         }
     }
 }
@@ -98,12 +105,18 @@ fn button_text(kind: ButtonKind, size: Vec2) -> impl Bundle {
 }
 
 fn button(name: &str, kind: ButtonKind, size: Vec2) -> impl Bundle {
+    // Paper is thin.
+    let border = if kind == ButtonKind::Paper {
+        1.0
+    } else {
+        theme::PANEL_BORDER_WIDTH
+    };
     (
         Button,
         Node {
             width: Val::Px(size.x),
             height: Val::Px(size.y),
-            border: UiRect::all(Val::Px(theme::PANEL_BORDER_WIDTH)),
+            border: UiRect::all(Val::Px(border)),
             border_radius: BorderRadius::all(Val::Px(theme::RADIUS_SM)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,

@@ -24,6 +24,8 @@ pub(crate) struct ScoreboardCell {
 enum Column {
     Initial,
     Name,
+    /// Says who is a computer player.
+    Computer,
     Status,
     Money,
 }
@@ -97,15 +99,26 @@ fn spawn_cells(row: &mut ChildSpawnerCommands, seat: usize) {
         flex_basis: Val::Px(0.0),
         min_width: Val::Px(0.0),
         overflow: Overflow::clip(),
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(6.0),
         ..default()
     })
-    .with_child((
-        Text::default(),
-        TextLayout::no_wrap(),
-        theme::body_font(14.0),
-        TextColor(theme::COLOR_TEXT_PRIMARY),
-        cell(Column::Name),
-    ));
+    .with_children(|name| {
+        name.spawn((
+            Text::default(),
+            TextLayout::no_wrap(),
+            theme::body_font(14.0),
+            TextColor(theme::COLOR_TEXT_PRIMARY),
+            cell(Column::Name),
+        ));
+        name.spawn((
+            Text::default(),
+            TextLayout::no_wrap(),
+            theme::body_font(11.0),
+            TextColor(theme::COLOR_TEXT_SECONDARY),
+            cell(Column::Computer),
+        ));
+    });
     for (column, font, color) in [
         (
             Column::Status,
@@ -186,7 +199,10 @@ pub(crate) fn scoreboard_system(
         text.set_if_neq(Text(match cell.column {
             Column::Initial => initial(&player.name),
             // Next to the longest status and the most money.
+            Column::Name if player.is_computer => fonts::fit_width(&player.name, 4.7),
             Column::Name => fonts::fit_width(&player.name, 9.0),
+            Column::Computer if player.is_computer => "computer".to_owned(),
+            Column::Computer => String::new(),
             Column::Status => status(player, &game.phase, state.id).to_owned(),
             Column::Money => format!("${}", player.money),
         }));

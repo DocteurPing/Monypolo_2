@@ -447,18 +447,34 @@ impl Game {
         }
     }
 
+    /// Ends the game although several players are left. The richest of them wins.
+    pub(crate) fn end_early(&mut self) -> Vec<GameEvent> {
+        let mut events = vec![];
+        let wealth = |player: &Player| player.money + estate::raisable(&self.board, player.id);
+        let left = self.players.iter().filter(|p| !p.is_out);
+        // The first of those who have the same.
+        let winner = left.rev().max_by_key(|player| wealth(player));
+        if let Some(winner) = winner.map(|winner| winner.id) {
+            self.end_game(winner, &mut events);
+        }
+        events
+    }
+
     /// Ends the game if a single player is left, and returns whether it did.
     fn end_game_if_won(&mut self, events: &mut Vec<GameEvent>) -> bool {
         let mut left = self.players.iter().filter(|p| !p.is_out);
         if let (Some(winner), None) = (left.next(), left.next()) {
-            let winner = winner.id;
-            events.push(GameEvent::GameOver { winner });
-            self.phase = Phase::Over { winner };
-            self.bill = None;
-            self.moves_after_paying = None;
-            self.trade = None;
+            self.end_game(winner.id, events);
         }
         self.is_over()
+    }
+
+    fn end_game(&mut self, winner: Uuid, events: &mut Vec<GameEvent>) {
+        events.push(GameEvent::GameOver { winner });
+        self.phase = Phase::Over { winner };
+        self.bill = None;
+        self.moves_after_paying = None;
+        self.trade = None;
     }
 
     /// Starts the next turn, which is the same player's after a double.

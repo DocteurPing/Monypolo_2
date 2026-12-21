@@ -212,7 +212,7 @@ fn the_log_leaves_out_what_is_on_screen_anyway() {
 }
 
 /// Every reason the server can have. A new one has to be added here by hand.
-pub(crate) const REJECTIONS: [Rejection; 36] = [
+pub(crate) const REJECTIONS: [Rejection; 37] = [
     Rejection::Malformed,
     Rejection::IncompatibleVersion,
     Rejection::InvalidName,
@@ -227,6 +227,7 @@ pub(crate) const REJECTIONS: [Rejection; 36] = [
     Rejection::RoomStarted,
     Rejection::NotInRoom,
     Rejection::NotHost,
+    Rejection::NoSuchComputer,
     Rejection::NotEnoughPlayers,
     Rejection::NotInGame,
     Rejection::NotYourTurn,

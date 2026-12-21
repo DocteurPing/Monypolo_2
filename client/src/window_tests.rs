@@ -162,6 +162,7 @@ fn full_game(client: &Client) -> GameSnapshot {
         .map(|(seat, id)| PlayerSnapshot {
             id,
             name: long_name(seat),
+            is_computer: seat == 2 || seat == 5,
             money: 20_000,
             position: seat * 7,
             jail_turns: if seat == 2 { 2 } else { 0 },
@@ -222,7 +223,7 @@ fn big_trade(client: &Client, is_mine: bool) -> Trade {
 pub(crate) type Scene = (&'static str, fn(&mut Client));
 
 /// Every screen with the most that it can show. They all start in the menu.
-pub(crate) const SCENES: [Scene; 23] = [
+pub(crate) const SCENES: [Scene; 25] = [
     ("choosing a game", |_| {}),
     ("a code that doesn't work", |client| {
         client.click("Join"); // Without a code.
@@ -243,6 +244,7 @@ pub(crate) const SCENES: [Scene; 23] = [
         let players = players.map(|(seat, id)| RoomPlayer {
             id,
             name: long_name(seat),
+            is_computer: seat > 3,
         });
         let room = RoomSnapshot {
             code: "WWWWW".to_owned(),
@@ -250,7 +252,33 @@ pub(crate) const SCENES: [Scene; 23] = [
         };
         client.receive(ServerMessage::RoomStatus { room });
     }),
+    ("a private game with the computer", |client| {
+        let player = |id, name: &str, is_computer| RoomPlayer {
+            id,
+            name: name.to_owned(),
+            is_computer,
+        };
+        let mut players = vec![player(client.me, "Me", false)];
+        for name in ["Bolt", "Chip", "Dot"] {
+            players.push(player(Uuid::new_v4(), name, true));
+        }
+        let code = "K7QMX".to_owned();
+        let room = RoomSnapshot { code, players };
+        client.receive(ServerMessage::RoomStatus { room });
+    }),
     ("rolling", |client| join(client, |_| {})),
+    ("against the computer", |client| {
+        join(client, |game| {
+            let names = ["Me", "Bolt", "Chip", "Dot", "Gizmo", "Sprocket"];
+            for (seat, (player, name)) in game.players.iter_mut().zip(names).enumerate() {
+                player.name = name.to_owned();
+                player.is_computer = seat > 0;
+                player.is_connected = true;
+                player.money = 1500 - 130 * seat as u32;
+            }
+            game.current_player = game.players[1].id;
+        });
+    }),
     ("after a roll", |client| {
         join(client, |_| {});
         let state = client.state().game.clone().unwrap();

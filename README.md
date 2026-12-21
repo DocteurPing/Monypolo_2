@@ -3,6 +3,7 @@ Monypolo_2 is a multiplayer board game implemented in Rust. The game features a 
 
 ## Features
 - Multiplayer support
+- Computer players, to play alone or to fill empty seats
 - Real-time communication between client and server
 - Interactive user interface with various game screens
 - Game state management
@@ -94,6 +95,11 @@ Enter a name. Then there are two ways to play:
   whoever is the host starts the game. If the host leaves before that, the player
   who joined next becomes the host.
 
+The host of a private game can also click "Add a computer" to put computer players
+into empty seats, and "Remove" to take them out again. So two friends can play a
+bigger game, and you can play alone: create a private game, add at least one
+computer player, and start.
+
 | Key   | Action                                                  |
 |-------|---------------------------------------------------------|
 | Space | Roll the dice                                           |
@@ -119,9 +125,24 @@ The rules are the usual ones:
   change hands without a fee, and you can only build, mortgage and offer trades
   (up to 3) during your own turn.
 
+Computer players are marked with "computer" in the list of players. They follow the
+same rules, and know nothing that you can't see:
+- They wait a moment before everything they do, so that you can follow.
+- They bid up to what a tile is worth to them, and pay their debts with mortgages
+  before they sell houses.
+- You can trade with them. They accept what is fair, and a tile that completes a
+  color counts for more, on both sides. Now and then they offer you a trade, which
+  you have 30 seconds to answer.
+- The game ends when no person is left in it, because everyone is bankrupt or has
+  left. The richest computer player wins then.
+- They are always ready for a rematch, which starts once every person who is still
+  there wants it.
+
 ## Development
 The messages that client and server exchange are defined in
-`shared/src/protocol.rs`.
+`shared/src/protocol.rs`. How the computer players decide is in
+`server/src/computer.rs`: they get the same snapshot of the game as the clients,
+and answer with the same messages.
 
 Run the tests with:
 ```bash

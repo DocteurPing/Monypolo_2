@@ -41,7 +41,7 @@ fn items(rng: &mut StdRng) -> TradeItems {
 /// Any message there is, with anything in it.
 pub(super) fn message(rng: &mut StdRng, ids: &[Uuid], codes: &[String]) -> ClientMessage {
     let position = position(rng);
-    match rng.random_range(0..60) {
+    match rng.random_range(0..64) {
         0 => ClientMessage::Hello {
             protocol: PROTOCOL_VERSION,
             name: "Again".to_owned(),
@@ -85,6 +85,10 @@ pub(super) fn message(rng: &mut StdRng, ids: &[Uuid], codes: &[String]) -> Clien
         37 => ClientMessage::Rematch,
         38..=45 => ClientMessage::Buy,
         46..=48 => ClientMessage::Decline,
+        49..=51 => ClientMessage::AddComputer,
+        52 => ClientMessage::RemoveComputer {
+            player: ids[rng.random_range(0..ids.len())],
+        },
         _ => ClientMessage::Roll,
     }
 }

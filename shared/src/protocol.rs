@@ -13,7 +13,7 @@ use std::ops::RangeInclusive;
 use uuid::Uuid;
 
 /// Raise this whenever a change here breaks older clients or servers.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 pub const PLAYERS_PER_GAME: RangeInclusive<usize> = 2..=6;
 
@@ -85,6 +85,14 @@ pub enum ClientMessage {
     /// Joins a private game that has not started yet. See [`clean_code`].
     JoinRoom {
         code: String,
+    },
+    /// Puts a computer player into an empty seat of the private game. Only the
+    /// host can do this.
+    AddComputer,
+    /// Takes a computer player out of the private game again. Only the host can
+    /// do this.
+    RemoveComputer {
+        player: Uuid,
     },
     /// Starts the private game, with everyone who has joined it. Only the host
     /// can do this.
@@ -165,7 +173,8 @@ pub enum ServerMessage {
     /// Answers `LeaveGame`.
     GameLeft,
     /// The game is over, `players` are still around and `ready` of them want a
-    /// rematch. There can't be one with fewer than two players.
+    /// rematch. There can't be one with fewer than two players. Computer players
+    /// are always around and ready.
     RematchStatus { ready: usize, players: usize },
     /// The last message was refused, and nothing changed.
     Rejected { reason: Rejection },
@@ -194,8 +203,10 @@ pub enum Rejection {
     /// The private game is being played, so nobody can join any more.
     RoomStarted,
     NotInRoom,
-    /// Only the host can start a private game.
+    /// Only the host can start a private game, and add or remove computer players.
     NotHost,
+    /// The computer player to remove is not there.
+    NoSuchComputer,
     /// See [`PLAYERS_PER_GAME`].
     NotEnoughPlayers,
     NotInGame,
@@ -237,14 +248,15 @@ pub enum Rejection {
 pub struct RoomSnapshot {
     /// What others have to type to join.
     pub code: String,
-    /// In the order they came. The first one is the host.
+    /// In the order they came.
     pub players: Vec<RoomPlayer>,
 }
 
 impl RoomSnapshot {
-    /// Who can start the game. If they leave, it is whoever came next.
+    /// Who can start the game: the first one, not counting computer players. If
+    /// they leave, it is whoever came next.
     pub fn host(&self) -> Option<&RoomPlayer> {
-        self.players.first()
+        self.players.iter().find(|player| !player.is_computer)
     }
 }
 
@@ -252,6 +264,8 @@ impl RoomSnapshot {
 pub struct RoomPlayer {
     pub id: Uuid,
     pub name: String,
+    /// Played by the server.
+    pub is_computer: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +293,8 @@ impl GameSnapshot {
 pub struct PlayerSnapshot {
     pub id: Uuid,
     pub name: String,
+    /// Played by the server.
+    pub is_computer: bool,
     pub money: u32,
     pub position: usize,
     /// Failed rolls left before release. 0 means the player is not in jail.
@@ -551,6 +567,7 @@ mod tests {
                 players: vec![PlayerSnapshot {
                     id: player,
                     name: "Zoë \"Z\"\n".to_owned(),
+                    is_computer: false,
                     money: 1500,
                     position: 3,
                     jail_turns: 0,
@@ -592,13 +609,14 @@ mod tests {
             encode(&ClientMessage::JoinRoom { code: code.clone() }),
             "{\"type\":\"join_room\",\"code\":\"K7QMX\"}\n"
         );
-        let player = |name: &str| RoomPlayer {
+        let player = |name: &str, is_computer| RoomPlayer {
             id: Uuid::new_v4(),
             name: name.to_owned(),
+            is_computer,
         };
-        let players = vec![player("Zoë"), player("Bob")];
+        let players = vec![player("Bolt", true), player("Zoë", false)];
         let room = RoomSnapshot { code, players };
-        assert_eq!(room.host(), Some(&room.players[0]));
+        assert_eq!(room.host(), Some(&room.players[1]), "never the computer");
         let message = ServerMessage::RoomStatus { room };
         assert_eq!(decode::<ServerMessage>(&encode(&message)).unwrap(), message);
     }

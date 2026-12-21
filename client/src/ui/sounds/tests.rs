@@ -3,9 +3,7 @@ use crate::communication::NetworkEvent;
 use crate::screens::GameStateEnum;
 use crate::test_client::Client;
 use bevy::input::keyboard::Key;
-use shared::protocol::{
-    CardDeck, Phase, RoomPlayer, RoomSnapshot, ServerMessage, Trade, TradeItems,
-};
+use shared::protocol::{CardDeck, Phase, RoomSnapshot, ServerMessage, Trade, TradeItems};
 use uuid::Uuid;
 
 const ALL: [Sound; 11] = [
@@ -280,13 +278,9 @@ fn whoever_starts_a_new_game_is_called() {
 #[test]
 fn a_private_game_calls_whoever_starts() {
     let mut client = Client::new();
-    let player = |id, name: &str| RoomPlayer {
-        id,
-        name: name.to_owned(),
-    };
     let room = RoomSnapshot {
         code: "K7QMX".to_owned(),
-        players: vec![player(client.other, "Other"), player(client.me, "Me")],
+        players: vec![],
     };
     client.receive(ServerMessage::RoomStatus { room });
     let state = client.snapshot();

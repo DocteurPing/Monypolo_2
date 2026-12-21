@@ -12,6 +12,7 @@ use crate::ui::toast::{spawn_toast, ToastCount, ToastKind};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::sprite_render::ColorMaterial;
+use shared::estate;
 use shared::protocol::{
     CardDeck, GameEvent, GameSnapshot, Phase, PlayerSnapshot, Rejection, RoomSnapshot,
     ServerMessage,
@@ -132,6 +133,18 @@ impl GamesState {
         let game = self.game.as_ref()?;
         let standing_on = || Some(game.player(game.current_player)?.position);
         (self.hovered_tile.or(self.selected_tile)).or_else(standing_on)
+    }
+
+    /// Whether a tile can't be part of the trade that is being put together.
+    /// The others stand out, to show what can be clicked.
+    pub(crate) fn is_out_of_trade(&self, position: usize) -> bool {
+        let (Center::TradeDraft, Some(draft), Some(game)) =
+            (self.center(), &self.trade_draft, &self.game)
+        else {
+            return false;
+        };
+        let can_give = |player| estate::check_tradable(&game.board, position, player).is_ok();
+        !can_give(self.id) && !can_give(draft.partner)
     }
 
     /// Whether a tile stands out on the board.

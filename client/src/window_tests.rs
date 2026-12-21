@@ -225,6 +225,7 @@ pub(crate) type Scene = (&'static str, fn(&mut Client));
 pub(crate) const SCENES: [Scene; 23] = [
     ("choosing a game", |_| {}),
     ("a code that doesn't work", |client| {
+        client.click("Mute");
         client.click("Join"); // Without a code.
         let reason = Rejection::RoomFull;
         client.receive(ServerMessage::Rejected { reason });
@@ -354,6 +355,7 @@ pub(crate) const SCENES: [Scene; 23] = [
     }),
     ("about to leave, with messages", |client| {
         join(client, |_| {});
+        client.click("Mute"); // "Unmute" is longer.
         client.click("Leave");
         for reason in [
             Rejection::BuildEvenly,

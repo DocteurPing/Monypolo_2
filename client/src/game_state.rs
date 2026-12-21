@@ -8,6 +8,7 @@ use crate::screens::GameStateEnum;
 use crate::trade_draft::{Side, TradeDraft};
 use crate::ui::board_tile::TileEntity;
 use crate::ui::event_log::LOG_LINES;
+use crate::ui::sounds::{sound_of, Sound, Sounds};
 use crate::ui::toast::{spawn_toast, ToastCount, ToastKind};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -75,6 +76,7 @@ pub(crate) struct GamesState {
     pub(crate) rolls_again: bool,
     /// What happened lately, oldest first.
     pub(crate) log: VecDeque<(String, ToastKind)>,
+    pub(crate) sounds: Sounds,
     /// How many players want a rematch, out of those still here.
     pub(crate) rematch: Option<(usize, usize)>,
     /// This player did something, but the server has not answered yet.
@@ -194,6 +196,7 @@ pub(crate) struct GameUi<'w, 's> {
     pub(crate) meshes: ResMut<'w, Assets<Mesh>>,
     pub(crate) materials: ResMut<'w, Assets<ColorMaterial>>,
     toast_count: ResMut<'w, ToastCount>,
+    screen: Res<'w, State<GameStateEnum>>,
     next_screen: ResMut<'w, NextState<GameStateEnum>>,
 }
 
@@ -254,7 +257,14 @@ fn handle_message(message: ServerMessage, state: &mut GamesState, ui: &mut GameU
         }
         ServerMessage::WaitingStopped | ServerMessage::GameLeft => back_to_menu(state, ui),
         ServerMessage::GameJoined { state: game } => {
+            // Whoever waits for a new game is on the game screen, with no game
+            // yet. Others come back to one, where nothing has just happened.
+            let was_waiting = *ui.screen.get() == GameStateEnum::Game && state.game.is_none();
+            let is_new = was_waiting || state.winner().is_some();
             clear_game(state, ui);
+            if is_new && game.current_player == state.id {
+                state.sounds.add(Sound::MyTurn);
+            }
             ui.go_to(GameStateEnum::Game);
             spawn_game(&game, &mut state.entities, ui);
             show_game(game, state, ui);
@@ -287,6 +297,9 @@ fn handle_message(message: ServerMessage, state: &mut GamesState, ui: &mut GameU
                 }
                 if let Some((text, kind)) = describe_event(event, &game) {
                     state.log(text, kind);
+                }
+                if let Some(sound) = sound_of(event, state) {
+                    state.sounds.add(sound);
                 }
             }
             if state.game.is_some() {
@@ -325,6 +338,7 @@ fn clear_game(state: &mut GamesState, ui: &mut GameUi) {
         id: state.id,
         local_name: std::mem::take(&mut state.local_name),
         is_offline: state.is_offline,
+        sounds: state.sounds.emptied(),
         ..default()
     };
 }

@@ -7,7 +7,7 @@ use crate::ui::buttons::{
     self, spawn_button, spawn_live_button, ActionButton, ButtonKind, LeaveButton,
 };
 use crate::ui::live::{LiveText, ShownWhen};
-use crate::ui::{event_log, room_panel, scoreboard, theme, tile_card, toast, turn_panel};
+use crate::ui::{event_log, room_panel, scoreboard, sounds, theme, tile_card, toast, turn_panel};
 use bevy::prelude::*;
 use bevy::sprite_render::MeshMaterial2d;
 use shared::board::{Tile, HOTEL};
@@ -334,20 +334,19 @@ pub(crate) fn game_setup(mut commands: Commands) {
             scoreboard::spawn_scoreboard(hud);
             event_log::spawn_event_log(hud);
             tile_card::spawn_tile_card(hud);
-            // Once the game is over, there is a button in the turn panel.
-            hud.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: Val::Px(theme::SPACING_MD),
-                    right: Val::Px(theme::SPACING_MD),
-                    ..default()
-                },
-                ShownWhen::new(|state| state.winner().is_none()),
-            ))
-            .with_children(|corner| {
-                let size = Vec2::new(160.0, 40.0);
-                let behavior = LeaveButton::default();
-                spawn_button(corner, "Leave", ButtonKind::Secondary, size, behavior);
+            hud.spawn(theme::corner()).with_children(|corner| {
+                sounds::spawn_mute_button(corner, " (V)");
+                // Once the game is over, there is a button in the turn panel.
+                corner
+                    .spawn((
+                        Node::default(),
+                        ShownWhen::new(|state| state.winner().is_none()),
+                    ))
+                    .with_children(|slot| {
+                        let size = Vec2::new(160.0, 40.0);
+                        let behavior = LeaveButton::default();
+                        spawn_button(slot, "Leave", ButtonKind::Secondary, size, behavior);
+                    });
             });
         });
 }
@@ -392,6 +391,9 @@ fn spawn_waiting_screen(commands: &mut Commands) {
             let size = Vec2::new(170.0, 48.0);
             let kind = ButtonKind::Secondary;
             spawn_live_button(parent, "Cancel", label, kind, size, cancel);
+            parent
+                .spawn(theme::corner())
+                .with_children(|corner| sounds::spawn_mute_button(corner, " (V)"));
         });
 }
 

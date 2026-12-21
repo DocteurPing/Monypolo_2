@@ -25,6 +25,8 @@ pub(crate) enum Action {
     ToggleJailCard(Side),
     /// Adds a tile to the trade, or takes it out again.
     ToggleTile(usize),
+    /// Turns the sound off, or on again.
+    ToggleSound,
 }
 
 /// Does something, or asks the server to do it.
@@ -66,7 +68,13 @@ pub(crate) fn act(action: Action, state: &mut GamesState, sender: &MessageSender
                 let _ = draft.toggle_tile(position, game, state.id);
             }
         }
+        Action::ToggleSound => state.sounds.toggle(),
     }
+}
+
+/// Always possible, on every screen.
+pub(crate) fn toggle_sound(_: &GamesState) -> Option<Action> {
+    Some(Action::ToggleSound)
 }
 
 /// Whether this player is the one who can start the private game.

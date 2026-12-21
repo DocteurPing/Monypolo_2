@@ -132,8 +132,8 @@ pub(crate) fn do_something(client: &mut Client, random: &mut Random) -> Option<S
         }
     }
     let mut buttons = client.buttons();
-    // These end the game, which is another test.
-    buttons.retain(|button| !["Leave", "Menu"].contains(&button.as_str()));
+    // The first two end the game, which is another test.
+    buttons.retain(|button| !["Leave", "Menu", "Mute"].contains(&button.as_str()));
     let is_useful = |button: &&String| ["Build", "Offer (Enter)"].contains(&button.as_str());
     let useful = buttons.iter().find(is_useful).cloned();
     let button = useful

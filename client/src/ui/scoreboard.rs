@@ -2,7 +2,7 @@
 
 use crate::game_state::GamesState;
 use crate::ui::board_tile::initial;
-use crate::ui::theme;
+use crate::ui::{fonts, theme};
 use bevy::prelude::*;
 use shared::protocol::{Phase, PlayerSnapshot, PLAYERS_PER_GAME};
 use uuid::Uuid;
@@ -106,14 +106,22 @@ fn spawn_cells(row: &mut ChildSpawnerCommands, seat: usize) {
         TextColor(theme::COLOR_TEXT_PRIMARY),
         cell(Column::Name),
     ));
-    for (column, size, color) in [
-        (Column::Status, 12.0, theme::COLOR_TEXT_SECONDARY),
-        (Column::Money, 14.0, theme::COLOR_TEXT_PRIMARY),
+    for (column, font, color) in [
+        (
+            Column::Status,
+            theme::body_font(12.0),
+            theme::COLOR_TEXT_SECONDARY,
+        ),
+        (
+            Column::Money,
+            theme::strong_font(14.0),
+            theme::COLOR_TEXT_PRIMARY,
+        ),
     ] {
         row.spawn((
             Text::default(),
             TextLayout::no_wrap(),
-            theme::body_font(size),
+            font,
             TextColor(color),
             Node {
                 flex_shrink: 0.0,
@@ -177,7 +185,8 @@ pub(crate) fn scoreboard_system(
         };
         text.set_if_neq(Text(match cell.column {
             Column::Initial => initial(&player.name),
-            Column::Name => player.name.clone(),
+            // Next to the longest status and the most money.
+            Column::Name => fonts::fit_width(&player.name, 9.0),
             Column::Status => status(player, &game.phase, state.id).to_owned(),
             Column::Money => format!("${}", player.money),
         }));

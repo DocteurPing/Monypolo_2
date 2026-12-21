@@ -24,6 +24,9 @@ pub(crate) const VIEW_CENTER: Vec2 = Vec2::new(0.0, BOARD_CENTER.y + 14.0);
 const BOARD_CENTER: Vec2 = Vec2::new(0.0, (1.0 - GRID_SIZE as f32) / 2.0 * TILE_HEIGHT);
 
 const TOKEN_RADIUS: f32 = 11.0;
+/// How many light rays fan out from the middle of the board. A multiple of 8,
+/// so that the corners of the diamond are between two rays.
+const RAYS: u32 = 48;
 /// How high the head of a token is above the spot it marks.
 const TOKEN_HEIGHT: f32 = 24.0;
 /// Where on a tile a token stands, so that it doesn't cover the name.
@@ -224,6 +227,13 @@ pub fn game_plugin(app: &mut App) {
                 .run_if(in_state(GameStateEnum::Game)),
         );
 
+    app.add_systems(
+        PostUpdate,
+        event_log::fit_log_system
+            .after(bevy::ui::UiSystems::Layout)
+            .run_if(in_state(GameStateEnum::Game)),
+    );
+
     // Free camera pan/zoom is a debug aid only, not part of the shipped UX.
     #[cfg(debug_assertions)]
     app.add_systems(
@@ -242,6 +252,26 @@ pub(crate) fn spawn_board_root(ui: &mut GameUi) -> Entity {
         MeshMaterial2d(ui.materials.add(theme::COLOR_TABLE)),
         Transform::from_translation(BOARD_CENTER.extend(-1.0)),
     );
+    let (width, height) = (inner_tiles * TILE_WIDTH, inner_tiles * TILE_HEIGHT);
+    let rays = (
+        Mesh2d(
+            ui.meshes
+                .add(board_tile::sunburst_mesh(width, height, RAYS)),
+        ),
+        MeshMaterial2d(ui.materials.add(theme::COLOR_TABLE_RAY)),
+        Transform::from_translation(BOARD_CENTER.extend(-0.95)),
+    );
+    let inset = TILE_HEIGHT * 0.3;
+    let frame = board_tile::diamond_ring_mesh(
+        width - 2.0 * inset * TILE_WIDTH / TILE_HEIGHT,
+        height - 2.0 * inset,
+        1.5,
+    );
+    let frame = (
+        Mesh2d(ui.meshes.add(frame)),
+        MeshMaterial2d(ui.materials.add(theme::COLOR_DECO_LINE)),
+        Transform::from_translation(BOARD_CENTER.extend(-0.9)),
+    );
     ui.commands
         .spawn((
             Transform::default(),
@@ -249,6 +279,8 @@ pub(crate) fn spawn_board_root(ui: &mut GameUi) -> Entity {
             Name::new("Board"),
         ))
         .with_child(table)
+        .with_child(rays)
+        .with_child(frame)
         .id()
 }
 
@@ -339,6 +371,7 @@ fn spawn_waiting_screen(commands: &mut Commands) {
             Name::new("WaitingScreen"),
         ))
         .with_children(|parent| {
+            theme::spawn_wordmark(parent, 32.0);
             room_panel::spawn_room_panel(parent);
             parent.spawn((
                 LiveText::new(waiting_text),
@@ -529,6 +562,16 @@ pub(crate) fn spawn_owner_marker(
         Transform::from_xyz(0.0, 0.0, 0.1),
     );
     let letter = board_text(initial(&owner.name), 11.0, ink, Vec3::Z * 0.2);
+    // Dims the whole tile: it earns nothing while it is mortgaged.
+    let veil = mark.is_mortgaged.then(|| {
+        let size = board_tile::face_size();
+        (
+            Mesh2d(ui.meshes.add(board_tile::diamond_mesh(size.x, size.y))),
+            MeshMaterial2d(ui.materials.add(theme::COLOR_TILE_GROUT.with_alpha(0.6))),
+            Transform::from_xyz(0.0, -OWNER_BADGE_Y, -0.05),
+            Name::new("Mortgaged"),
+        )
+    });
     let marker = ui
         .commands
         .spawn((
@@ -541,6 +584,9 @@ pub(crate) fn spawn_owner_marker(
         .with_child(badge)
         .with_child(letter)
         .id();
+    if let Some(veil) = veil {
+        ui.commands.spawn((veil, ChildOf(marker)));
+    }
     if mark.houses > 0 {
         spawn_houses(marker, mark.houses, ui);
     }

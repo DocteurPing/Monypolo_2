@@ -59,7 +59,7 @@ fn a_trade_is_put_together_on_the_board() {
     client.click("Give +100");
     client.click("Give -10");
     client.click("You get jail card");
-    for text in ["Mediterranean", "Baltic", "$90"] {
+    for text in ["Mediterranean", "Baltic Avenue", "$90"] {
         assert!(client.shows(text), "{text}");
     }
     assert!(client.state().is_highlighted(1) && client.state().is_highlighted(3));
@@ -76,6 +76,7 @@ fn a_refused_offer_can_be_changed() {
     let mut client = trader();
     client.click("Trade (T)");
     client.click_tile(1);
+    client.click("Take +10");
     client.click("Offer (Enter)");
     client.receive(ServerMessage::Rejected {
         reason: Rejection::InvalidTrade,
@@ -111,7 +112,7 @@ fn an_offer_is_shown_from_the_own_point_of_view() {
         lines.map(|line| line.text).collect::<Vec<_>>()
     };
     assert_eq!(lines(Side::Give), ["a jail card"]);
-    assert_eq!(lines(Side::Take), ["$100", "Baltic"]);
+    assert_eq!(lines(Side::Take), ["$100", "Baltic Avenue"]);
     assert!(client.state().is_highlighted(3));
     // Clicking only shows the tile.
     client.click_tile(1);
@@ -206,7 +207,7 @@ fn every_tile_fits_into_its_column() {
     let client = Client::new();
     for tile in &client.snapshot().board {
         let text = format!("{} (mortgaged)", short_name(tile));
-        let width = text.chars().count() as f32 * LINE_FONT_SIZE * 0.6;
+        let width = crate::ui::fonts::em_width(&text) * LINE_FONT_SIZE;
         assert!(SWATCH_SIZE + LINE_GAP + width <= COLUMN_WIDTH, "{text}");
     }
 }
@@ -217,4 +218,21 @@ fn trades_are_only_offered_as_long_as_there_are_any_left() {
     client.update(|game| game.trades_left = 0);
     assert!(!client.has_button("Trade (T)"));
     assert!(client.has_button("Roll (Space)"));
+}
+
+#[test]
+fn both_sides_have_to_give_something() {
+    let mut client = trader();
+    client.click("Trade (T)");
+    assert!(client.shows("Click tiles on the board, or add money, on both sides"));
+    client.click("Give +10");
+    assert!(client.shows("Add what you want from Other in return"));
+    assert!(!client.has_button("Offer (Enter)"), "it would be a gift");
+    client.click("Give -10");
+    client.click_tile(3);
+    assert!(client.shows("Add what you give Other for it"));
+    assert!(!client.has_button("Offer (Enter)"), "it would be begging");
+    client.click_tile(5);
+    assert!(client.shows("Click tiles to add or remove them"));
+    assert!(client.has_button("Offer (Enter)"));
 }

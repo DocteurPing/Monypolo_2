@@ -59,11 +59,13 @@ pub enum Tile {
         houses: u8,
     },
     Railroad {
+        name: String,
         deed: Deed,
         /// By how many railroads the owner has, starting with one.
         rents: [u32; 4],
     },
     Utility {
+        name: String,
         deed: Deed,
     },
     Chance,
@@ -86,18 +88,18 @@ impl Tile {
     /// `None` if this tile can't be owned.
     pub fn deed(&self) -> Option<&Deed> {
         match self {
-            Tile::Property { deed, .. } | Tile::Railroad { deed, .. } | Tile::Utility { deed } => {
-                Some(deed)
-            }
+            Tile::Property { deed, .. }
+            | Tile::Railroad { deed, .. }
+            | Tile::Utility { deed, .. } => Some(deed),
             _ => None,
         }
     }
 
     pub fn deed_mut(&mut self) -> Option<&mut Deed> {
         match self {
-            Tile::Property { deed, .. } | Tile::Railroad { deed, .. } | Tile::Utility { deed } => {
-                Some(deed)
-            }
+            Tile::Property { deed, .. }
+            | Tile::Railroad { deed, .. }
+            | Tile::Utility { deed, .. } => Some(deed),
             _ => None,
         }
     }

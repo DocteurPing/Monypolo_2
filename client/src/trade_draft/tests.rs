@@ -59,6 +59,19 @@ fn money_stays_between_nothing_and_everything() {
 }
 
 #[test]
+fn money_only_goes_one_way() {
+    let (game, me, other) = game();
+    let mut draft = TradeDraft::new(other);
+    draft.change_money(Side::Take, 100, &game, me);
+    draft.change_money(Side::Give, 10, &game, me);
+    assert_eq!((draft.give.money, draft.take.money), (0, 90));
+    draft.change_money(Side::Give, 100, &game, me);
+    assert_eq!((draft.give.money, draft.take.money), (10, 0));
+    draft.change_money(Side::Give, -100, &game, me);
+    assert_eq!((draft.give.money, draft.take.money), (0, 0));
+}
+
+#[test]
 fn what_is_gone_cannot_be_traded_any_more() {
     let (mut game, me, other) = game();
     let mut draft = TradeDraft::new(other);

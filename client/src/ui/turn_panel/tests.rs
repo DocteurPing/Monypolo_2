@@ -1,7 +1,7 @@
 use super::*;
 use crate::communication::NetworkEvent;
 use crate::test_client::Client;
-use shared::protocol::{ServerMessage, Trade, TradeItems};
+use shared::protocol::{GameEvent, ServerMessage, Trade, TradeItems};
 
 /// What the panel says in a game that was changed like this.
 fn panel(change: impl FnOnce(&mut GameSnapshot)) -> (String, String) {
@@ -204,7 +204,40 @@ fn a_lost_connection_matters_more_than_anything_else() {
 #[test]
 fn only_long_names_are_shortened() {
     assert_eq!(short_name("Ann"), "Ann");
-    assert_eq!(short_name("Twelve chars"), "Twelve chars");
-    assert_eq!(short_name("Thirteen char"), "Thirteen ch…");
-    assert_eq!(short_name("ÉÉÉÉÉÉÉÉÉÉ ÉÉ"), "ÉÉÉÉÉÉÉÉÉÉ…");
+    assert_eq!(short_name("Christopher"), "Christopher");
+    // By how wide the letters are, not how many there are.
+    assert_eq!(short_name("WWWWWWWWWWWW"), "WWWWWWW…");
+    assert_eq!(short_name("ÉÉÉÉÉÉÉÉÉÉÉÉÉ ÉÉ"), "ÉÉÉÉÉÉÉÉÉÉÉ…");
+}
+
+#[test]
+fn a_double_means_another_roll() {
+    let mut client = Client::in_game();
+    let (me, other) = (client.me, client.other);
+    let state = client.snapshot();
+    let roll = |player, dice| GameEvent::DiceRolled { player, dice };
+    let turn = |player| GameEvent::TurnStarted { player };
+    let mut receive = |events, current| {
+        let mut state = state.clone();
+        state.current_player = current;
+        client.receive(ServerMessage::GameUpdated { events, state });
+        said(&client)
+    };
+    assert_says(
+        receive(vec![roll(me, (3, 3)), turn(me)], me),
+        ("Your turn", "You rolled a double. Roll again!"),
+    );
+    assert_says(
+        receive(vec![roll(me, (3, 4)), turn(other)], other),
+        ("Other's turn", "About to roll the dice"),
+    );
+    assert_says(
+        receive(vec![roll(other, (5, 5)), turn(other)], other),
+        ("Other's turn", "Rolled a double, and goes again"),
+    );
+    // Three doubles lead to jail, and the next player.
+    assert_says(
+        receive(vec![roll(other, (5, 5)), turn(me)], me),
+        ("Your turn", "Roll the dice"),
+    );
 }

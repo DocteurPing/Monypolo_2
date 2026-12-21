@@ -105,15 +105,7 @@ fn menu_setup(mut commands: Commands, state: Res<GamesState>, players: Res<Playe
                     theme::panel_style(),
                 ))
                 .with_children(|panel| {
-                    panel.spawn((
-                        Text::new("MONOPOLY"),
-                        theme::heading_font(56.0),
-                        TextColor(theme::COLOR_ACCENT),
-                        Node {
-                            margin: UiRect::bottom(Val::Px(theme::SPACING_MD)),
-                            ..default()
-                        },
-                    ));
+                    theme::spawn_wordmark(panel, 48.0);
                     panel
                         .spawn((
                             column(theme::SPACING_SM),

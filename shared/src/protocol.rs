@@ -13,7 +13,7 @@ use std::ops::RangeInclusive;
 use uuid::Uuid;
 
 /// Raise this whenever a change here breaks older clients or servers.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 pub const PLAYERS_PER_GAME: RangeInclusive<usize> = 2..=6;
 
@@ -121,6 +121,7 @@ pub enum ClientMessage {
     /// Stays out of the current auction from now on.
     PassAuction,
     /// Offers a trade to another player. It replaces the one offered before.
+    /// Both sides have to give something.
     OfferTrade {
         to: Uuid,
         give: TradeItems,
@@ -432,6 +433,11 @@ pub enum GameEvent {
         trade: Trade,
     },
     TradeDeclined {
+        trade: Trade,
+    },
+    /// The offer ended without an answer: it was taken back, could not be
+    /// accepted any more, or the turn went on.
+    TradeWithdrawn {
         trade: Trade,
     },
     TradeDone {

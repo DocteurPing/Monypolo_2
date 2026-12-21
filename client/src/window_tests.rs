@@ -77,11 +77,6 @@ pub(crate) fn items(client: &mut Client) -> Vec<Item> {
                     area = area.intersect(self::area(world, ancestor)?);
                 }
             }
-            // New lines of the log push the old ones out, which is fine.
-            let is_old = |line: &LogLine| line.0 > 0;
-            if world.get::<LogLine>(entity).is_some_and(is_old) && area != whole {
-                return None;
-            }
             Some(Item {
                 entity,
                 is_cut_off: world.get::<LogLine>(entity).is_some() && area != whole,
@@ -376,7 +371,7 @@ fn problems_of(scenes: &[Scene]) -> Vec<String> {
     let mut problems = vec![];
     for (name, go_there) in scenes {
         let mut client = Client::in_window();
-        client.welcome(client.me);
+        client.sign_in();
         go_there(&mut client);
         client.wait(1.0);
         assert!(!items(&mut client).is_empty(), "{name} shows nothing");
@@ -407,7 +402,7 @@ fn everything_fits_in_every_window() {
 #[test]
 fn the_mouse_finds_the_tiles_in_every_window() {
     let mut client = Client::in_window();
-    client.welcome(client.me);
+    client.sign_in();
     join(&mut client, |_| {});
     for (width, height) in WINDOWS {
         client.resize(width, height);
@@ -424,7 +419,7 @@ fn the_mouse_finds_the_tiles_in_every_window() {
 #[test]
 fn a_tile_is_managed_with_the_mouse() {
     let mut client = Client::in_window();
-    client.welcome(client.me);
+    client.sign_in();
     join(&mut client, |_| {});
     client.click_tile(39);
     assert_eq!(client.state().selected_tile, Some(39));
@@ -444,7 +439,7 @@ fn a_game_is_joined_with_mouse_and_keyboard() {
     client.click("Set name");
     let sent = client.sent();
     assert!(matches!(&sent[..], [ClientMessage::Hello { name, .. }] if name == "Ann"));
-    client.welcome(client.me);
+    client.sign_in();
     client.click("3");
     client.click("Join game");
     assert_eq!(client.sent(), [ClientMessage::JoinQueue { players: 3 }]);
@@ -453,7 +448,7 @@ fn a_game_is_joined_with_mouse_and_keyboard() {
 #[test]
 fn buttons_react_to_the_mouse() {
     let mut client = Client::in_window();
-    client.welcome(client.me);
+    client.sign_in();
     let button = |item: &Item| item.label == "[Join game]";
     let button = items(&mut client).into_iter().find(button).unwrap();
     let color = |client: &Client| {

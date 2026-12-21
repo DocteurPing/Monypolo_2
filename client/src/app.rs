@@ -12,7 +12,7 @@ use bevy::window::WindowResizeConstraints;
 pub(crate) fn window() -> WindowPlugin {
     WindowPlugin {
         primary_window: Some(Window {
-            title: "Monopoly".to_owned(),
+            title: "Monypolo".to_owned(),
             // Texts become too small to read below this.
             resize_constraints: WindowResizeConstraints {
                 min_width: 960.0,

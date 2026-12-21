@@ -22,7 +22,7 @@ use tokio::task::JoinSet;
 const PATIENCE: Duration = Duration::from_secs(20);
 const MOST_GAMES: usize = 20;
 
-async fn start_server() -> SocketAddr {
+pub(crate) async fn start_server() -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(server::run(listener));
@@ -30,7 +30,11 @@ async fn start_server() -> SocketAddr {
 }
 
 /// Keeps all clients running until the condition holds.
-fn wait_until(clients: &mut [Client], what: &str, is_done: impl Fn(&mut [Client]) -> bool) {
+pub(crate) fn wait_until(
+    clients: &mut [Client],
+    what: &str,
+    is_done: impl Fn(&mut [Client]) -> bool,
+) {
     let start = Instant::now();
     while !is_done(clients) {
         assert!(start.elapsed() < PATIENCE, "waited too long until {what}");
@@ -42,14 +46,14 @@ fn wait_until(clients: &mut [Client], what: &str, is_done: impl Fn(&mut [Client]
 }
 
 /// The game as a client sees it, without the clock, which is never the same.
-fn game(client: &Client) -> Option<GameSnapshot> {
+pub(crate) fn game(client: &Client) -> Option<GameSnapshot> {
     let mut game = client.state().game.clone()?;
     game.time_left_ms = 0;
     Some(game)
 }
 
 /// Waits until every client has the answer to what it did, and all agree.
-fn settle(clients: &mut [Client]) {
+pub(crate) fn settle(clients: &mut [Client]) {
     wait_until(clients, "all clients agree", |clients| {
         let first = game(&clients[0]);
         let mut clients = clients.iter();
@@ -58,7 +62,7 @@ fn settle(clients: &mut [Client]) {
 }
 
 /// Clients in the menu, with names.
-fn players(address: SocketAddr, count: usize) -> Vec<Client> {
+pub(crate) fn players(address: SocketAddr, count: usize) -> Vec<Client> {
     let mut clients: Vec<_> = (0..count)
         .map(|_| Client::connected_to(address.to_string()))
         .collect();
@@ -75,7 +79,7 @@ fn players(address: SocketAddr, count: usize) -> Vec<Client> {
 }
 
 /// Clients in the same game.
-fn start_game(address: SocketAddr, count: usize) -> Vec<Client> {
+pub(crate) fn start_game(address: SocketAddr, count: usize) -> Vec<Client> {
     let mut clients = players(address, count);
     for client in &mut clients {
         client.click(&count.to_string());
@@ -89,24 +93,24 @@ fn start_game(address: SocketAddr, count: usize) -> Vec<Client> {
 }
 
 /// Numbers that look random, but are always the same for the same seed.
-struct Random(u64);
+pub(crate) struct Random(pub(crate) u64);
 
 impl Random {
-    fn below(&mut self, end: usize) -> usize {
+    pub(crate) fn below(&mut self, end: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 % end as u64) as usize
     }
 
-    fn one_of<T: Clone>(&mut self, choices: &[T]) -> Option<T> {
+    pub(crate) fn one_of<T: Clone>(&mut self, choices: &[T]) -> Option<T> {
         let index = self.below(choices.len().max(1));
         choices.get(index).cloned()
     }
 }
 
 /// Clicks something that is possible, as a player without a plan would do.
-fn do_something(client: &mut Client, random: &mut Random) -> Option<String> {
+pub(crate) fn do_something(client: &mut Client, random: &mut Random) -> Option<String> {
     let board = game(client)?.board;
     let id = client.state().id;
     let is_trading = client.state().trade_draft.is_some();

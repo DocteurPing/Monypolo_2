@@ -37,6 +37,13 @@ pub(crate) fn describe_event(
         GameEvent::DiceRolled {
             player,
             dice: (dice1, dice2),
+        } if dice1 == dice2 => (
+            format!("{} rolled two {dice1}s", name(player)),
+            ToastKind::Info,
+        ),
+        GameEvent::DiceRolled {
+            player,
+            dice: (dice1, dice2),
         } => (
             format!("{} rolled {dice1} and {dice2}", name(player)),
             ToastKind::Info,
@@ -132,6 +139,14 @@ pub(crate) fn describe_event(
                 "{} declined the trade with {}",
                 name(&trade.to),
                 name(&trade.from)
+            ),
+            ToastKind::Info,
+        ),
+        GameEvent::TradeWithdrawn { trade } => (
+            format!(
+                "{} withdrew the offer to {}",
+                name(&trade.from),
+                name(&trade.to)
             ),
             ToastKind::Info,
         ),

@@ -38,16 +38,23 @@ impl Game {
     pub(crate) fn withdraw_trade(&mut self, player: Uuid) -> Result<Vec<GameEvent>, Rejection> {
         self.trade
             .take_if(|trade| trade.from == player)
-            .map(|_| vec![])
+            .map(|trade| vec![GameEvent::TradeWithdrawn { trade }])
             .ok_or(Rejection::NoSuchTrade)
+    }
+
+    /// Withdraws the open offer, if there is one, because the turn goes on.
+    pub(super) fn end_trade(&mut self, events: &mut Vec<GameEvent>) {
+        if let Some(trade) = self.trade.take() {
+            events.push(GameEvent::TradeWithdrawn { trade });
+        }
     }
 
     /// Withdraws the offer if nobody could accept it any more. Has to be called
     /// when the current player has spent something while it may be open.
-    pub(super) fn withdraw_impossible_trade(&mut self) {
+    pub(super) fn withdraw_impossible_trade(&mut self, events: &mut Vec<GameEvent>) {
         let is_possible = |trade: &Trade| self.check_trade(trade).is_ok();
         if !self.trade.as_ref().is_some_and(is_possible) {
-            self.trade = None;
+            self.end_trade(events);
         }
     }
 
@@ -91,7 +98,9 @@ impl Game {
             return Err(Rejection::InvalidTrade);
         };
         let is_valid = from.id != to.id
-            && !(trade.give.is_empty() && trade.take.is_empty())
+            // Nothing for something is no trade.
+            && !trade.give.is_empty()
+            && !trade.take.is_empty()
             && has(from, &trade.give)
             && has(to, &trade.take);
         if !is_valid {

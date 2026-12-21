@@ -69,7 +69,7 @@ jobs:
 
           mkdir -p "dist/$ARCHIVE"
           cp "target/$TARGET/release/client$exe" "target/$TARGET/release/server$exe" \
-            README.md client/assets/fonts/FiraMono-LICENSE "dist/$ARCHIVE"
+            README.md client/assets/fonts/Inter-LICENSE "dist/$ARCHIVE"
 
           cd dist
           if [ "$RUNNER_OS" = Windows ]; then

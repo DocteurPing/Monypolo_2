@@ -221,6 +221,29 @@ fn trades_are_only_offered_as_long_as_there_are_any_left() {
 }
 
 #[test]
+fn trades_are_only_offered_to_players_with_a_card_to_give() {
+    let mut client = Client::in_game();
+    let me = client.me;
+    assert!(!client.has_button("Trade (T)"), "money alone");
+    assert!(client.has_button("Roll (Space)"));
+    client.update(|game| game.players[0].jail_cards = 1);
+    assert!(client.has_button("Trade (T)"), "a jail card");
+    client.update(|game| {
+        game.players[0].jail_cards = 0;
+        game.board[1].set_owner(Some(me));
+        game.board[3].set_owner(Some(me));
+    });
+    assert!(client.has_button("Trade (T)"), "tiles");
+    client.update(|game| game.board[3].set_houses(1));
+    assert!(!client.has_button("Trade (T)"), "their group has a house");
+    client.press(KeyCode::KeyT, Key::Character("t".into()));
+    assert!(
+        client.state().trade_draft.is_none(),
+        "the key doesn't open it"
+    );
+}
+
+#[test]
 fn both_sides_have_to_give_something() {
     let mut client = trader();
     client.click("Trade (T)");

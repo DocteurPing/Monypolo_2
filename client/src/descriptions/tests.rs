@@ -76,6 +76,13 @@ fn the_log_tells_what_happened() {
         (GameEvent::TurnTimedOut { player }, "Me took too long"),
         (GameEvent::DiceRolled { player, dice }, "Me rolled 2 and 3"),
         (
+            GameEvent::DiceRolled {
+                player,
+                dice: (6, 6),
+            },
+            "Me rolled two 6s",
+        ),
+        (
             GameEvent::GoMoneyReceived { player, amount },
             "Me got $60 from GO!",
         ),
@@ -126,6 +133,12 @@ fn the_log_tells_what_happened() {
                 trade: trade.clone(),
             },
             "Other declined the trade with Me",
+        ),
+        (
+            GameEvent::TradeWithdrawn {
+                trade: trade.clone(),
+            },
+            "Me withdrew the offer to Other",
         ),
         (
             GameEvent::TradeDone { trade },

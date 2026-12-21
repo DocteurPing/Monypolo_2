@@ -84,8 +84,14 @@ const SMALL_BUTTON_HEIGHT: f32 = 40.0;
 
 fn button_text(kind: ButtonKind, size: Vec2) -> impl Bundle {
     let is_small = size.y < SMALL_BUTTON_HEIGHT;
+    let size = if is_small { 13.0 } else { 18.0 };
     (
-        theme::body_font(if is_small { 13.0 } else { 18.0 }),
+        // Dark letters on brass look thinner than light ones on the panel.
+        if kind == ButtonKind::Primary {
+            theme::heading_font(size)
+        } else {
+            theme::strong_font(size)
+        },
         TextColor(kind.ink()),
         TextLayout::no_wrap(),
     )

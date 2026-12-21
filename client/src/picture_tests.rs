@@ -24,7 +24,7 @@ fn difference(a: [u8; 3], b: [u8; 3]) -> u8 {
 /// Draws one screen and lists what can't be seen on it.
 fn problems_of((name, go_there): Scene, folder: &Path) -> Vec<String> {
     let mut client = Client::with_pictures();
-    client.welcome(client.me);
+    client.sign_in();
     go_there(&mut client);
     client.wait(1.0);
     let picture = client.take_picture();
@@ -70,8 +70,13 @@ fn problems_of((name, go_there): Scene, folder: &Path) -> Vec<String> {
 fn pictures_show_everything() {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/pictures");
     std::fs::create_dir_all(&folder).unwrap();
+    // `PICTURES=end,trade` only draws the scenes with these words in their name.
+    let wanted = std::env::var("PICTURES").unwrap_or_default();
+    let is_wanted =
+        |(name, _): &Scene| wanted.is_empty() || wanted.split(',').any(|word| name.contains(word));
     let problems: Vec<_> = SCENES
         .into_iter()
+        .filter(is_wanted)
         .flat_map(|scene| problems_of(scene, &folder))
         .collect();
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));

@@ -6,7 +6,7 @@ use crate::ui::actions::{self, Action};
 use crate::ui::board_tile::tile_name;
 use crate::ui::buttons::{spawn_button, spawn_live_button, ActionButton, ButtonKind};
 use crate::ui::live::{LiveText, ShownWhen};
-use crate::ui::{theme, trade_panel};
+use crate::ui::{fonts, theme, trade_panel};
 use bevy::prelude::*;
 use shared::protocol::{CardDeck, ClientMessage, GameSnapshot, Phase, JAIL_FINE, MIN_RAISE};
 use std::time::Instant;
@@ -20,7 +20,8 @@ const PIP_SIZE: f32 = 9.0;
 const BUTTON_SIZE: Vec2 = Vec2::new(150.0, 48.0);
 /// How much more than the highest bid the buttons offer.
 const RAISES: [u32; 3] = [MIN_RAISE, 50, 100];
-const SHORT_NAME: usize = 12;
+/// How wide a name in a headline can be, in multiples of the font size.
+const NAME_WIDTH: f32 = 8.0;
 const CARD_WIDTH: f32 = 300.0;
 const TIMER_WIDTH: f32 = 240.0;
 /// From here on the timer is red.
@@ -254,8 +255,10 @@ fn spawn_drawn_card(panel: &mut ChildSpawnerCommands) {
                     align_items: AlignItems::Center,
                     ..default()
                 },
-                BackgroundColor(theme::COLOR_PANEL),
-                BorderColor::all(theme::COLOR_TILE_CHANCE),
+                // Printed like the cards of the board game.
+                BackgroundColor(theme::COLOR_DEED),
+                BorderColor::all(theme::COLOR_DEED_EDGE),
+                theme::deco_outline(),
                 ShownWhen::new(|state| {
                     let has_room = matches!(state.center(), Center::Turn | Center::Auction);
                     has_room && state.drawn_card.is_some()
@@ -267,11 +270,12 @@ fn spawn_drawn_card(panel: &mut ChildSpawnerCommands) {
                     LiveText::new(move |state| {
                         let card = state.drawn_card.as_ref().zip(deck(state));
                         card.map_or_else(String::new, |(card, deck)| {
-                            format!("{deck}, drawn by {}", card.player)
+                            let player = fonts::fit_width(&card.player, 11.0);
+                            format!("{deck}, drawn by {player}")
                         })
                     }),
                     theme::body_font(12.0),
-                    TextColor(theme::COLOR_TEXT_SECONDARY),
+                    TextColor(theme::COLOR_DEED_INK_SECONDARY),
                     TextLayout::justify(Justify::Center),
                 ));
                 card.spawn((
@@ -280,7 +284,7 @@ fn spawn_drawn_card(panel: &mut ChildSpawnerCommands) {
                         card.map_or_else(String::new, |card| card.text.clone())
                     }),
                     theme::body_font(14.0),
-                    TextColor(theme::COLOR_TEXT_PRIMARY),
+                    TextColor(theme::COLOR_DEED_INK),
                     TextLayout::justify(Justify::Center),
                 ));
             });
@@ -377,11 +381,7 @@ pub(crate) fn dice_system(
 /// The name, or its start if it is long: the headlines of trades are where the
 /// board has the least room.
 fn short_name(name: &str) -> String {
-    if name.chars().count() <= SHORT_NAME {
-        return name.to_owned();
-    }
-    let start: String = name.chars().take(SHORT_NAME - 1).collect();
-    format!("{}…", start.trim_end())
+    fonts::fit_width(name, NAME_WIDTH)
 }
 
 /// Whose turn it is, or what they have to decide.
@@ -391,7 +391,9 @@ fn headline(state: &GamesState) -> Option<String> {
     let is_mine = current.id == state.id;
     Some(match (state.center(), &game.phase) {
         (_, Phase::Over { winner }) if *winner == state.id => "You win!".to_owned(),
-        (_, Phase::Over { winner }) => format!("{} wins!", player_name(game, *winner)),
+        (_, Phase::Over { winner }) => {
+            format!("{} wins!", short_name(player_name(game, *winner)))
+        }
         (_, Phase::Auction { position, .. }) => {
             format!("Auction: {}", tile_name(game.board.get(*position)?))
         }
@@ -401,12 +403,17 @@ fn headline(state: &GamesState) -> Option<String> {
             format!("Trade with {}", short_name(player_name(game, partner)))
         }
         (_, Phase::AwaitingPayment { amount, creditor }) if is_mine => match creditor {
-            Some(creditor) => format!("You owe {} ${amount}", player_name(game, *creditor)),
+            Some(creditor) => {
+                format!(
+                    "You owe {} ${amount}",
+                    short_name(player_name(game, *creditor))
+                )
+            }
             None => format!("You have to pay ${amount}"),
         },
         (_, Phase::AwaitingBuyDecision) if is_mine => format!("Buy {}?", offered_tile(game)?.0),
         _ if is_mine => "Your turn".to_owned(),
-        _ => format!("{}'s turn", current.name),
+        _ => format!("{}'s turn", short_name(&current.name)),
     })
 }
 
@@ -427,9 +434,21 @@ fn detail(state: &GamesState) -> Option<String> {
         _ if me.is_out => "You are bankrupt, but you can keep watching".to_owned(),
         Center::Auction => auction_detail(state)?,
         Center::TradeOffer => format!("You have ${}", me.money),
-        Center::TradeDraft => "Click tiles on the board to add or remove them".to_owned(),
+        Center::TradeDraft => draft_detail(state)?,
         Center::Turn if game.current_player == me.id => my_turn_detail(state)?,
-        Center::Turn => their_turn_detail(game)?,
+        Center::Turn => their_turn_detail(state)?,
+    })
+}
+
+/// What is still missing before the trade can be offered.
+fn draft_detail(state: &GamesState) -> Option<String> {
+    let draft = state.trade_draft.as_ref()?;
+    let partner = player_name(state.game.as_ref()?, draft.partner);
+    Some(match (draft.give.is_empty(), draft.take.is_empty()) {
+        (true, true) => "Click tiles on the board, or add money, on both sides".to_owned(),
+        (true, false) => format!("Add what you give {partner} for it"),
+        (false, true) => format!("Add what you want from {partner} in return"),
+        (false, false) => "Click tiles to add or remove them".to_owned(),
     })
 }
 
@@ -462,11 +481,13 @@ fn my_turn_detail(state: &GamesState) -> Option<String> {
             format!("Your last try in jail: without a double you pay ${JAIL_FINE}")
         }
         _ if me.jail_turns > 0 => "You are in jail. Roll a double to get out.".to_owned(),
+        _ if state.rolls_again => "You rolled a double. Roll again!".to_owned(),
         _ => "Roll the dice".to_owned(),
     })
 }
 
-fn their_turn_detail(game: &GameSnapshot) -> Option<String> {
+fn their_turn_detail(state: &GamesState) -> Option<String> {
+    let game = state.game.as_ref()?;
     let current = game.player(game.current_player)?;
     if !current.is_connected {
         return Some("They lost the connection".to_owned());
@@ -480,6 +501,7 @@ fn their_turn_detail(game: &GameSnapshot) -> Option<String> {
             format!("Thinking about buying {}", offered_tile(game)?.0)
         }
         Phase::AwaitingPayment { amount, .. } => format!("Has to raise ${amount}"),
+        _ if state.rolls_again => "Rolled a double, and goes again".to_owned(),
         _ => "About to roll the dice".to_owned(),
     })
 }

@@ -2193,6 +2193,7 @@ dependencies = [
  "server",
  "shared",
  "tokio",
+ "ttf-parser",
  "uuid",
 ]
 

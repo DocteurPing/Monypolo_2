@@ -13,6 +13,15 @@ pub(crate) enum Side {
     Take,
 }
 
+impl Side {
+    pub(crate) fn other(self) -> Side {
+        match self {
+            Side::Give => Side::Take,
+            Side::Take => Side::Give,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TradeDraft {
     pub(crate) partner: Uuid,
@@ -59,7 +68,12 @@ impl TradeDraft {
         }
     }
 
+    /// Money only goes one way: more on one side is first less on the other.
     pub(crate) fn change_money(&mut self, side: Side, by: i32, game: &GameSnapshot, me: Uuid) {
+        let other = &mut self.items_mut(side.other()).money;
+        let taken_back = (*other).min(by.max(0).unsigned_abs());
+        *other -= taken_back;
+        let by = by - taken_back as i32;
         let giver = game.player(self.giver(side, me));
         let most = giver.map_or(0, |player| player.money);
         let money = &mut self.items_mut(side).money;

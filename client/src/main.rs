@@ -13,6 +13,8 @@ mod inspector;
 mod network_tests;
 #[cfg(test)]
 mod picture_tests;
+#[cfg(test)]
+mod playthrough_tests;
 mod screens;
 #[cfg(test)]
 mod test_client;

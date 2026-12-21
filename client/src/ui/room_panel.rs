@@ -6,7 +6,7 @@ use crate::ui::board_tile::initial;
 use crate::ui::buttons::{spawn_button, ActionButton, ButtonKind};
 use crate::ui::live::{LiveText, ShownWhen};
 use crate::ui::scoreboard::spawn_badge;
-use crate::ui::theme;
+use crate::ui::{fonts, theme};
 use bevy::prelude::*;
 use shared::protocol::{RoomPlayer, PLAYERS_PER_GAME};
 
@@ -115,7 +115,9 @@ fn spawn_player(list: &mut ChildSpawnerCommands, seat: usize) {
         spawn_badge(row, seat, letter);
         row.spawn((
             LiveText::new(move |state| {
-                player(state, seat).map_or_else(String::new, |player| player.name.clone())
+                // Next to the badge and "host, you".
+                let name = |player: &RoomPlayer| fonts::fit_width(&player.name, 14.0);
+                player(state, seat).map_or_else(String::new, name)
             }),
             TextLayout::no_wrap(),
             theme::body_font(16.0),

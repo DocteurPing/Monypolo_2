@@ -250,8 +250,8 @@ pub(crate) fn offer_trade(state: &GamesState) -> Option<Action> {
         give: draft.give.clone(),
         take: draft.take.clone(),
     };
-    let is_empty = draft.give.is_empty() && draft.take.is_empty();
-    when(game.trades_left > 0 && !is_empty, message)
+    let is_complete = !draft.give.is_empty() && !draft.take.is_empty();
+    when(game.trades_left > 0 && is_complete, message)
 }
 
 pub(crate) fn answer_trade(state: &GamesState, accept: bool) -> Option<Action> {

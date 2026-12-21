@@ -133,8 +133,9 @@ impl Game {
         dice: (u8, u8),
     ) -> Result<Vec<GameEvent>, Rejection> {
         self.expect(player, |phase| *phase == Phase::AwaitingRoll)?;
-        self.trade = None;
-        let mut events = vec![GameEvent::DiceRolled { player, dice }];
+        let mut events = vec![];
+        self.end_trade(&mut events);
+        events.push(GameEvent::DiceRolled { player, dice });
         let is_double = dice.0 == dice.1;
         let dice_total = dice.0 + dice.1;
 
@@ -178,7 +179,7 @@ impl Game {
             amount: JAIL_FINE,
         }];
         self.leave_jail(&mut events);
-        self.withdraw_impossible_trade();
+        self.withdraw_impossible_trade(&mut events);
         Ok(events)
     }
 
@@ -189,7 +190,7 @@ impl Game {
         self.decks.put_back(deck.ok_or(Rejection::NoJailCard)?);
         let mut events = vec![GameEvent::JailCardUsed { player }];
         self.leave_jail(&mut events);
-        self.withdraw_impossible_trade();
+        self.withdraw_impossible_trade(&mut events);
         Ok(events)
     }
 
@@ -478,7 +479,7 @@ impl Game {
         self.rolls_again = false;
         self.bill = None;
         self.moves_after_paying = None;
-        self.trade = None;
+        self.end_trade(events);
         self.trades_this_turn = 0;
         self.phase = Phase::AwaitingRoll;
         events.push(GameEvent::TurnStarted {

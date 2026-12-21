@@ -68,6 +68,10 @@ pub(crate) struct GamesState {
     pub(crate) last_dice: Option<(u8, u8)>,
     /// How often the dice were rolled, to notice the same roll twice.
     pub(crate) rolls: usize,
+    /// Who rolled [`GamesState::last_dice`].
+    pub(crate) last_roller: Option<Uuid>,
+    /// The current player rolled a double, and goes again.
+    pub(crate) rolls_again: bool,
     /// What happened lately, oldest first.
     pub(crate) log: VecDeque<(String, ToastKind)>,
     /// How many players want a rematch, out of those still here.
@@ -248,10 +252,16 @@ fn handle_message(message: ServerMessage, state: &mut GamesState, ui: &mut GameU
         } => {
             for event in &events {
                 match event {
-                    GameEvent::DiceRolled { dice, .. } => {
+                    GameEvent::DiceRolled { dice, player } => {
                         state.last_dice = Some(*dice);
+                        state.last_roller = Some(*player);
                         state.rolls += 1;
                         state.drawn_card = None;
+                    }
+                    // The same player again means that they rolled a double.
+                    GameEvent::TurnStarted { player } => {
+                        let was_double = state.last_dice.is_some_and(|(a, b)| a == b);
+                        state.rolls_again = was_double && state.last_roller == Some(*player);
                     }
                     GameEvent::CardDrawn { player, deck, text } => {
                         state.drawn_card = Some(DrawnCard {

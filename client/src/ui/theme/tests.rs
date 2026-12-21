@@ -43,3 +43,11 @@ fn every_player_has_their_own_color() {
         assert!(!colors[..seat].contains(color));
     }
 }
+
+#[test]
+fn texts_on_title_deeds_are_readable() {
+    for text in [COLOR_DEED_INK, COLOR_DEED_INK_SECONDARY, COLOR_DEED_ACCENT] {
+        let contrast = contrast(COLOR_DEED, text);
+        assert!(contrast >= 4.5, "{contrast} for {text:?}");
+    }
+}

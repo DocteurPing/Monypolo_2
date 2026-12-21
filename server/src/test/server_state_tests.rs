@@ -530,7 +530,10 @@ fn a_trade_leaves_enough_time_to_answer() {
     let offer = ClientMessage::OfferTrade {
         to: bob.client.id,
         give,
-        take: TradeItems::default(),
+        take: TradeItems {
+            money: 50,
+            ..Default::default()
+        },
     };
     world.send(&ann, offer);
     let state = bob.state();
@@ -539,8 +542,8 @@ fn a_trade_leaves_enough_time_to_answer() {
     world.send(&bob, ClientMessage::AnswerTrade { id, accept: true });
     let state = bob.state();
     assert_eq!(state.trade, None);
-    assert_eq!(state.player(bob.client.id).unwrap().money, 1600);
-    assert_eq!(state.player(ann.client.id).unwrap().money, 1400);
+    assert_eq!(state.player(bob.client.id).unwrap().money, 1550);
+    assert_eq!(state.player(ann.client.id).unwrap().money, 1450);
 }
 
 /// Two players whose game ended with a bankruptcy, so that both are still here.

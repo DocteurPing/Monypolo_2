@@ -45,13 +45,14 @@ impl Game {
         self.spend(cost)?;
         let houses = self.board[position].houses() + 1;
         self.board[position].set_houses(houses);
-        self.withdraw_impossible_trade();
-        Ok(vec![GameEvent::HouseBuilt {
+        let mut events = vec![GameEvent::HouseBuilt {
             player,
             position,
             houses,
             cost,
-        }])
+        }];
+        self.withdraw_impossible_trade(&mut events);
+        Ok(events)
     }
 
     pub(crate) fn sell_house(
@@ -87,12 +88,13 @@ impl Game {
         let cost = estate::lift_cost(&self.board, position, player)?;
         self.spend(cost)?;
         self.set_mortgaged(position, false);
-        self.withdraw_impossible_trade();
-        Ok(vec![GameEvent::MortgageLifted {
+        let mut events = vec![GameEvent::MortgageLifted {
             player,
             position,
             cost,
-        }])
+        }];
+        self.withdraw_impossible_trade(&mut events);
+        Ok(events)
     }
 
     /// Takes money from the current player, if they have enough.

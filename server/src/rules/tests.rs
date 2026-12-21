@@ -36,6 +36,7 @@ fn street(price: u32, rent: u32) -> Tile {
 
 fn railroad() -> Tile {
     Tile::Railroad {
+        name: "Railroad".to_owned(),
         deed: Deed::new(200),
         rents: [25, 50, 100, 200],
     }
@@ -43,6 +44,7 @@ fn railroad() -> Tile {
 
 fn utility() -> Tile {
     Tile::Utility {
+        name: "Utility".to_owned(),
         deed: Deed::new(150),
     }
 }

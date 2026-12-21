@@ -7,9 +7,10 @@ use crate::ui::actions::{self, TileDeal};
 use crate::ui::board_tile::{tile_color, tile_name};
 use crate::ui::buttons::{spawn_live_button, ActionButton, ButtonKind};
 use crate::ui::live::{LiveBackground, LiveText, LiveTextColor, ShownWhen};
-use crate::ui::theme;
 use crate::ui::toast::{spawn_toast, ToastCount, ToastKind};
+use crate::ui::{fonts, theme};
 use bevy::prelude::*;
+use bevy::text::LetterSpacing;
 use shared::board::{Tile, HOTEL};
 use shared::estate::{self, Rent};
 use shared::protocol::GameSnapshot;
@@ -17,7 +18,7 @@ use shared::protocol::GameSnapshot;
 const CARD_WIDTH: f32 = 270.0;
 const PADDING: f32 = 14.0;
 const ROWS: usize = 7;
-const ROW_HEIGHT: f32 = 17.0;
+const ROW_HEIGHT: f32 = 15.0;
 const BUTTON_HEIGHT: f32 = 30.0;
 const TOAST_SECONDS: f32 = 3.0;
 
@@ -42,25 +43,42 @@ pub(crate) fn spawn_tile_card(hud: &mut ChildSpawnerCommands) {
             overflow: Overflow::clip(),
             ..default()
         },
-        theme::panel_style(),
+        // A title deed of the board game: dark ink on cream paper.
+        BackgroundColor(theme::COLOR_DEED),
+        BorderColor::all(theme::COLOR_DEED_EDGE),
+        theme::deco_outline(),
         Name::new("TileCard"),
     ))
     .with_children(|card| {
+        let ink = move |state: &GamesState| theme::ink_for(color(state));
         card.spawn((
             Node {
-                padding: UiRect::all(Val::Px(6.0)),
-                justify_content: JustifyContent::Center,
+                padding: UiRect::all(Val::Px(4.0)),
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
                 ..default()
             },
             LiveBackground::new(color),
         ))
-        .with_child((
-            LiveText::new(|state| {
-                shown_tile(state).map_or_else(String::new, |(tile, _)| tile_name(tile).to_owned())
-            }),
-            LiveTextColor::new(move |state| theme::ink_for(color(state))),
-            theme::body_font(15.0),
-        ));
+        .with_children(|band| {
+            band.spawn((
+                Text::new("TITLE DEED"),
+                theme::body_font(9.0),
+                LetterSpacing::Rem(0.2),
+                LiveTextColor::new(ink),
+                ShownWhen::new(|state| {
+                    shown_tile(state).is_some_and(|(tile, _)| tile.deed().is_some())
+                }),
+            ));
+            band.spawn((
+                LiveText::new(|state| {
+                    shown_tile(state)
+                        .map_or_else(String::new, |(tile, _)| tile_name(tile).to_owned())
+                }),
+                LiveTextColor::new(ink),
+                theme::strong_font(15.0),
+            ));
+        });
         card.spawn(Node {
             flex_direction: FlexDirection::Column,
             padding: UiRect::axes(Val::Px(PADDING), Val::Px(6.0)),
@@ -95,13 +113,13 @@ fn spawn_row(content: &mut ChildSpawnerCommands, row: usize) {
         .with_children(|content| {
             content.spawn((
                 LiveText::new(move |state| cells(state).map_or_else(String::new, |(l, _)| l)),
-                theme::body_font(13.0),
-                TextColor(theme::COLOR_TEXT_SECONDARY),
+                theme::body_font(12.0),
+                TextColor(theme::COLOR_DEED_INK_SECONDARY),
             ));
             content.spawn((
                 LiveText::new(move |state| cells(state).map_or_else(String::new, |(_, v)| v)),
-                theme::body_font(13.0),
-                TextColor(theme::COLOR_TEXT_PRIMARY),
+                theme::body_font(12.0),
+                TextColor(theme::COLOR_DEED_INK),
             ));
         });
 }
@@ -140,7 +158,7 @@ fn spawn_deals(content: &mut ChildSpawnerCommands) {
             row.spawn((
                 Text::new("Click the tile to manage it"),
                 theme::body_font(12.0),
-                TextColor(theme::COLOR_ACCENT),
+                TextColor(theme::COLOR_DEED_ACCENT),
                 ShownWhen::new(can_be_selected),
             ));
         });
@@ -220,7 +238,8 @@ fn describe_tile(position: usize, game: &GameSnapshot) -> Vec<(String, String)> 
     }
     let owner = tile.owner().map(|owner| player_name(game, owner));
     let mut rows = vec![
-        row("Owner", owner.unwrap_or("nobody").to_owned()),
+        // Next to "Owner" on the card.
+        row("Owner", fonts::fit_width(owner.unwrap_or("nobody"), 13.0)),
         row("Price", format!("${}", tile.price().unwrap_or_default())),
         current_rent(position, tile, &game.board),
     ];

@@ -1,6 +1,6 @@
 use crate::game_state::GamesState;
 use crate::screens::board::{TILE_HEIGHT, TILE_WIDTH};
-use crate::ui::theme;
+use crate::ui::{fonts, theme};
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -14,10 +14,8 @@ const LABEL_FONT_SIZE: f32 = 11.0;
 const PRICE_FONT_SIZE: f32 = 10.0;
 // Labels that don't fit in this width are made smaller.
 const LABEL_WIDTH: f32 = 74.0;
-// Names with more characters are shortened.
-const LONGEST_NAME: usize = 10;
-// The width of a character, relative to the font size.
-const CHARACTER_WIDTH: f32 = 0.6;
+// Smaller labels would be hard to read.
+const SMALLEST_LABEL_SIZE: f32 = 9.0;
 // Texts are drawn this much larger and scaled back down, so that they stay
 // sharp when a large window magnifies the board.
 const TEXT_SUPERSAMPLING: f32 = 3.0;
@@ -30,6 +28,71 @@ const TEXT_SUPERSAMPLING: f32 = 3.0;
 /// rectangles at those positions just looks like a skewed grid of overlapping
 /// boxes. A diamond of exactly `TILE_WIDTH` x `TILE_HEIGHT` tessellates
 /// seamlessly at the offsets `generate_positions` produces.
+/// Every other ray of a sunburst that fills a diamond, starting at its right
+/// corner.
+pub(crate) fn sunburst_mesh(width: f32, height: f32, rays: u32) -> Mesh {
+    let (hw, hh) = (width / 2.0, height / 2.0);
+    // Where a ray in this direction leaves the diamond.
+    let edge = |angle: f32| {
+        let (sin, cos) = angle.sin_cos();
+        let distance = 1.0 / (cos.abs() / hw + sin.abs() / hh);
+        [cos * distance, sin * distance, 0.0]
+    };
+    let step = std::f32::consts::TAU / rays as f32;
+    let mut positions = vec![[0.0, 0.0, 0.0]];
+    for ray in (0..rays).step_by(2) {
+        positions.push(edge(ray as f32 * step));
+        positions.push(edge((ray + 1) as f32 * step));
+    }
+    let count = positions.len();
+    let indices = (1..count as u32).step_by(2).flat_map(|i| [0, i, i + 1]);
+    flat_mesh(positions, indices.collect())
+}
+
+/// The outline of a diamond, as a line this thick.
+pub(crate) fn diamond_ring_mesh(width: f32, height: f32, thickness: f32) -> Mesh {
+    let (hw, hh) = (width / 2.0, height / 2.0);
+    // Moving the corners in by this much keeps the edges equally thick.
+    let slope = (hw * hw + hh * hh).sqrt();
+    let (iw, ih) = (hw - thickness * slope / hh, hh - thickness * slope / hw);
+    let positions = vec![
+        [0.0, hh, 0.0],
+        [hw, 0.0, 0.0],
+        [0.0, -hh, 0.0],
+        [-hw, 0.0, 0.0],
+        [0.0, ih, 0.0],
+        [iw, 0.0, 0.0],
+        [0.0, -ih, 0.0],
+        [-iw, 0.0, 0.0],
+    ];
+    let indices = (0..4u32).flat_map(|corner| {
+        let next = (corner + 1) % 4;
+        // Clockwise around the diamond, so counter-clockwise here.
+        [corner, corner + 4, next, next, corner + 4, next + 4]
+    });
+    flat_mesh(positions, indices.collect())
+}
+
+fn flat_mesh(positions: Vec<[f32; 3]>, mut indices: Vec<u32>) -> Mesh {
+    // Faces have to wind counter-clockwise to be seen.
+    for triangle in indices.chunks_mut(3) {
+        let [a, b, c] = [0, 1, 2].map(|i| positions[triangle[i] as usize]);
+        let cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if cross < 0.0 {
+            triangle.swap(1, 2);
+        }
+    }
+    let count = positions.len();
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; count])
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; count])
+    .with_inserted_indices(Indices::U32(indices))
+}
+
 pub(crate) fn diamond_mesh(width: f32, height: f32) -> Mesh {
     let hw = width / 2.0;
     let hh = height / 2.0;
@@ -128,12 +191,12 @@ pub(crate) fn house_mesh(size: f32) -> Mesh {
 /// The full name of a tile.
 pub(crate) fn tile_name(tile: &Tile) -> &str {
     match tile {
-        Tile::Property { name, .. } => name,
+        Tile::Property { name, .. } | Tile::Railroad { name, .. } | Tile::Utility { name, .. } => {
+            name
+        }
         Tile::Chance => "Chance",
         Tile::CommunityChest => "Community Chest",
-        Tile::Railroad { .. } => "Railroad",
-        Tile::Utility { .. } => "Utility",
-        Tile::Tax { .. } => "Tax",
+        Tile::Tax { .. } => "Income Tax",
         Tile::LuxuryTax { .. } => "Luxury Tax",
         Tile::Go { .. } => "GO",
         Tile::Jail => "Jail",
@@ -142,17 +205,34 @@ pub(crate) fn tile_name(tile: &Tile) -> &str {
     }
 }
 
+/// The colored part of a tile, inside the grout.
+pub(crate) fn face_size() -> Vec2 {
+    Vec2::new(TILE_WIDTH, TILE_HEIGHT) * TILE_INSET
+}
+
+/// Whether the name can be written on a tile at this size.
+fn fits_on_tile(name: &str, size: f32) -> bool {
+    fonts::em_width(name) * size <= LABEL_WIDTH
+}
+
 /// A name that is short enough to write on a tile.
 pub(crate) fn short_name(tile: &Tile) -> String {
     let name = tile_name(tile);
-    if name.len() <= LONGEST_NAME {
+    if fits_on_tile(name, LABEL_FONT_SIZE) {
         return name.to_owned();
     }
     let name = [" Avenue", " Place", " Gardens"]
         .iter()
         .find_map(|suffix| name.strip_suffix(suffix))
         .unwrap_or(name);
-    name.replace("North ", "N. ").replace("Community ", "")
+    let name = (name.replace("North ", "N. ").replace("Community ", ""))
+        .replace(" Railroad", " RR")
+        .replace(" Company", " Co.");
+    if fits_on_tile(&name, SMALLEST_LABEL_SIZE) {
+        name
+    } else {
+        name.replace("Pennsylvania ", "Penn. ")
+    }
 }
 
 /// Properties have the color of their group, which makes sets recognisable at
@@ -180,7 +260,8 @@ pub(crate) fn initial(name: &str) -> String {
 pub(crate) fn board_text(text: String, size: f32, color: Color, position: Vec3) -> impl Bundle {
     (
         Text2d::new(text),
-        TextFont::from_font_size(size * TEXT_SUPERSAMPLING),
+        // Small text on colors needs some weight.
+        theme::strong_font(size * TEXT_SUPERSAMPLING),
         TextColor(color),
         Transform::from_translation(position).with_scale(Vec3::splat(1.0 / TEXT_SUPERSAMPLING)),
     )
@@ -230,7 +311,7 @@ pub(crate) fn spawn_tile(
         tile => tile.price(),
     };
     let label = short_name(tile);
-    let fitting_size = LABEL_WIDTH / (label.chars().count() as f32 * CHARACTER_WIDTH);
+    let fitting_size = LABEL_WIDTH / fonts::em_width(&label);
     let label_y = if price.is_some() { 3.0 } else { 0.0 };
     commands.spawn((
         board_text(

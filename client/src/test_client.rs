@@ -25,7 +25,7 @@ use bevy::tasks::tick_global_task_pools_on_main_thread;
 use bevy::text::TextIterScratch;
 use bevy::time::TimeUpdateStrategy;
 use bevy::ui::UiGlobalTransform;
-use bevy::window::{WindowResized, WindowResolution};
+use bevy::window::{WindowRef, WindowResized, WindowResolution};
 use bevy::winit::WinitPlugin;
 use shared::maps::map1::MAP1;
 use shared::protocol::{ClientMessage, GameSnapshot, Phase, PlayerSnapshot, ServerMessage};
@@ -48,27 +48,13 @@ pub(crate) struct Client {
 impl Client {
     /// In the menu, and not known to the server yet.
     pub(crate) fn nameless() -> Self {
-        Client::start(Client::app())
+        Client::start(Client::app(), None)
     }
 
     /// Like [`Client::nameless`], but with a connection to a real server. It has
     /// to be given the time to answer.
     pub(crate) fn connected_to(address: String) -> Self {
-        let mut app = Client::app();
-        app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
-        let (receiver, sender) = start_network(address);
-        add_game(&mut app, receiver, sender);
-        app.update();
-        // Nobody plays the server here.
-        let (server, _) = async_channel::unbounded();
-        let (_, sent) = async_channel::unbounded();
-        Client {
-            app,
-            server,
-            sent,
-            me: Uuid::nil(),
-            other: Uuid::nil(),
-        }
+        Client::start(Client::app(), Some(address))
     }
 
     /// The least that the game needs to run.
@@ -92,19 +78,25 @@ impl Client {
     /// a window with a layout and a mouse. It is slower, and only exists in
     /// memory: nothing is drawn, so it needs neither a screen nor a graphics card.
     pub(crate) fn in_window() -> Self {
-        Client::with_graphics(WgpuSettings {
+        let no_graphics = WgpuSettings {
             backends: None,
             ..default()
-        })
+        };
+        Client::with_graphics(no_graphics, None)
     }
 
     /// Like [`Client::in_window`], but it is possible to take pictures. This
     /// needs a graphics driver.
     pub(crate) fn with_pictures() -> Self {
-        Client::with_graphics(WgpuSettings::default())
+        Client::with_graphics(WgpuSettings::default(), None)
     }
 
-    /// What the player sees now. The mouse does nothing any more after this.
+    /// Like [`Client::with_pictures`], with a connection to a real server.
+    pub(crate) fn with_pictures_connected_to(address: String) -> Self {
+        Client::with_graphics(WgpuSettings::default(), Some(address))
+    }
+
+    /// What the player sees now.
     pub(crate) fn take_picture(&mut self) -> Image {
         let world = self.app.world_mut();
         let format = TextureFormat::Rgba8UnormSrgb;
@@ -126,13 +118,19 @@ impl Client {
         for _ in 0..100 {
             self.app.update();
             if let Ok(picture) = pictures.try_recv() {
+                // Back to the window, where the mouse is.
+                let world = self.app.world_mut();
+                let mut camera = world.entity_mut(camera);
+                camera.insert(RenderTarget::Window(WindowRef::Primary));
+                camera.remove::<IsDefaultUiCamera>();
+                self.frames(2);
                 return picture;
             }
         }
         panic!("the picture was never taken");
     }
 
-    fn with_graphics(settings: WgpuSettings) -> Self {
+    fn with_graphics(settings: WgpuSettings, network: Option<String>) -> Self {
         let mut window_plugin = window();
         let window = window_plugin.primary_window.as_mut().unwrap();
         window.resolution = WindowResolution::new(WIDTH, HEIGHT);
@@ -155,14 +153,21 @@ impl Client {
                 .disable::<LogPlugin>()
                 .disable::<TerminalCtrlCHandlerPlugin>(),
         );
-        Client::start(app)
+        Client::start(app, network)
     }
 
-    fn start(mut app: App) -> Self {
+    /// Without a network, the test plays the server.
+    fn start(mut app: App, network: Option<String>) -> Self {
         let (server, receiver) = async_channel::unbounded();
         let (sender, sent) = async_channel::unbounded();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
-        add_game(&mut app, NetworkReceiver(receiver), MessageSender(sender));
+        match network {
+            Some(address) => {
+                let (receiver, sender) = start_network(address);
+                add_game(&mut app, receiver, sender);
+            }
+            None => add_game(&mut app, NetworkReceiver(receiver), MessageSender(sender)),
+        }
         while app.plugins_state() == PluginsState::Adding {
             tick_global_task_pools_on_main_thread(); // Until there are graphics.
         }
@@ -179,10 +184,18 @@ impl Client {
     }
 
     /// In the menu, with a name.
+    /// Welcomed by the server, under the name that the player typed.
     pub(crate) fn new() -> Self {
         let mut client = Client::nameless();
-        client.welcome(client.me);
+        client.sign_in();
         client
+    }
+
+    /// Types the name "Me", and gets welcomed by the server.
+    pub(crate) fn sign_in(&mut self) {
+        let mut state = self.app.world_mut().resource_mut::<GamesState>();
+        state.local_name = "Me".to_owned();
+        self.welcome(self.me);
     }
 
     pub(crate) fn in_game() -> Self {
@@ -426,7 +439,8 @@ impl Client {
 pub(crate) fn is_shown(world: &World, entity: Entity) -> bool {
     let is_hidden = world
         .get::<Node>(entity)
-        .is_some_and(|node| node.display == Display::None);
+        .is_some_and(|node| node.display == Display::None)
+        || world.get::<Visibility>(entity) == Some(&Visibility::Hidden);
     !is_hidden
         && world
             .get::<ChildOf>(entity)

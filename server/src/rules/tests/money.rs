@@ -158,6 +158,7 @@ fn whoever_takes_too_long_to_pay_keeps_their_houses_if_possible() {
 fn a_debt_that_cannot_be_raised_ends_the_game_for_the_player() {
     let (mut game, [a, b, _c]) = owner_game(&[(3, railroad())]);
     game.board[3] = Tile::Railroad {
+        name: "Railroad".to_owned(),
         deed: Deed::new(200),
         rents: [1000; 4],
     };

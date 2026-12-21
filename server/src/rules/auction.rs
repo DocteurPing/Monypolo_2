@@ -8,7 +8,7 @@ impl Game {
     /// Auctions the tile the current player stands on.
     pub(super) fn start_auction(&mut self, events: &mut Vec<GameEvent>) {
         let position = self.current().position;
-        self.trade = None;
+        self.end_trade(events);
         self.phase = Phase::Auction {
             position,
             bid: 0,

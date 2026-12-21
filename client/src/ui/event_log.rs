@@ -14,6 +14,9 @@ const LOG_HEIGHT: f32 = 176.0;
 #[derive(Component)]
 pub(crate) struct LogLine(pub(crate) usize);
 
+#[derive(Component)]
+pub(crate) struct EventLog;
+
 pub(crate) fn spawn_event_log(hud: &mut ChildSpawnerCommands) {
     hud.spawn((
         Node {
@@ -29,6 +32,7 @@ pub(crate) fn spawn_event_log(hud: &mut ChildSpawnerCommands) {
             overflow: Overflow::clip(),
             ..default()
         },
+        EventLog,
         Name::new("EventLog"),
     ))
     .with_children(|log| {
@@ -63,5 +67,27 @@ pub(crate) fn event_log_system(
             ToastKind::Info => theme::COLOR_TEXT_SECONDARY,
             kind => kind.color(),
         }));
+    }
+}
+
+/// Hides the old lines that were pushed out, instead of showing half of them.
+pub(crate) fn fit_log_system(
+    logs: Query<(&ComputedNode, &UiGlobalTransform, &Children), With<EventLog>>,
+    mut lines: Query<(&ComputedNode, &UiGlobalTransform, &mut Visibility), With<LogLine>>,
+) {
+    for (log, log_place, children) in &logs {
+        let top = log_place.translation.y - log.size.y / 2.0;
+        for &child in children {
+            let Ok((line, place, mut visibility)) = lines.get_mut(child) else {
+                continue;
+            };
+            // Sizes are rounded to whole pixels.
+            let fits = place.translation.y - line.size.y / 2.0 >= top - 1.0;
+            visibility.set_if_neq(if fits {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            });
+        }
     }
 }

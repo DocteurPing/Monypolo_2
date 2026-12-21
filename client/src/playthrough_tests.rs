@@ -146,7 +146,8 @@ fn play_well(client: &mut Client, random: &mut Random, trades: &mut usize) -> Op
             client.click("Build");
             return Some("build".to_owned());
         }
-        if let Some(tile) = wanted_tile(&game, me).filter(|_| *trades < 6 && random.below(4) == 0) {
+        let can_trade = has(client, "Trade (T)") && *trades < 6;
+        if let Some(tile) = wanted_tile(&game, me).filter(|_| can_trade && random.below(4) == 0) {
             *trades += 1;
             client.click("Trade (T)");
             client.click_tile(tile);

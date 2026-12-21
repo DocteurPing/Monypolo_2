@@ -213,9 +213,17 @@ fn has_offered(game: &GameSnapshot) -> bool {
     trade.is_some_and(|trade| trade.from == game.current_player)
 }
 
+/// Whether this player has a tile or a jail card that they could give away.
+fn has_cards(game: &GameSnapshot, me: Uuid) -> bool {
+    let is_tradable = |tile| estate::check_tradable(&game.board, tile, me).is_ok();
+    let has_jail_card = game.player(me).is_some_and(|me| me.jail_cards > 0);
+    has_jail_card || (0..game.board.len()).any(is_tradable)
+}
+
+/// Only with a card to give: money alone doesn't start a trade.
 pub(crate) fn open_trade(state: &GamesState) -> Option<Action> {
     let game = my_turn(state, Center::Turn)?;
-    let is_possible = game.trades_left > 0 && !has_offered(game);
+    let is_possible = game.trades_left > 0 && !has_offered(game) && has_cards(game, state.id);
     is_possible.then_some(Action::OpenTrade)
 }
 

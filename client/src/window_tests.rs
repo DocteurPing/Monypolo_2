@@ -1,6 +1,7 @@
 //! Tests of the complete game with a window: whether everything fits on every
 //! screen, and what the mouse does.
 
+use crate::communication::{Login, NetworkEvent};
 use crate::screens::board::tile_at;
 use crate::test_client::{is_shown, Client};
 use crate::ui::event_log::LogLine;
@@ -219,10 +220,36 @@ fn big_trade(client: &Client, is_mine: bool) -> Trade {
     }
 }
 
+/// Types a long name and a long address, and tries to go there.
+fn log_in_far_away(client: &mut Client) {
+    client.click("Change");
+    for text in [long_name(0), "WWW.".repeat(20) + "WWW:12345"] {
+        for letter in text.chars() {
+            client.press(KeyCode::KeyA, Key::Character(letter.to_string().into()));
+        }
+        client.press(KeyCode::Tab, Key::Tab);
+    }
+    client.click("Connect");
+}
+
 pub(crate) type Scene = (&'static str, fn(&mut Client));
 
 /// Every screen with the most that it can show. They all start in the menu.
-pub(crate) const SCENES: [Scene; 23] = [
+pub(crate) const SCENES: [Scene; 27] = [
+    ("choosing a server", |client| client.click("Change")),
+    ("a server that doesn't answer", |client| {
+        log_in_far_away(client);
+        client.network(NetworkEvent::Disconnected);
+    }),
+    ("a server with another version", |client| {
+        log_in_far_away(client);
+        client.network(NetworkEvent::Refused(Rejection::IncompatibleVersion));
+    }),
+    ("a server with a long name", |client| {
+        log_in_far_away(client);
+        client.network(NetworkEvent::Connected);
+        client.welcome(Uuid::new_v4());
+    }),
     ("choosing a game", |_| {}),
     ("a code that doesn't work", |client| {
         client.click("Join"); // Without a code.
@@ -230,7 +257,7 @@ pub(crate) const SCENES: [Scene; 23] = [
         client.receive(ServerMessage::Rejected { reason });
     }),
     ("no connection", |client| {
-        client.network(crate::communication::NetworkEvent::Disconnected);
+        client.network(NetworkEvent::Disconnected);
     }),
     ("waiting in the queue", |client| {
         client.click("Join game");
@@ -377,7 +404,7 @@ pub(crate) const SCENES: [Scene; 23] = [
     }),
     ("the connection is lost in a game", |client| {
         join(client, |_| {});
-        client.network(crate::communication::NetworkEvent::Disconnected);
+        client.network(NetworkEvent::Disconnected);
     }),
 ];
 
@@ -450,9 +477,17 @@ fn a_game_is_joined_with_mouse_and_keyboard() {
     for letter in ["A", "n", "n"] {
         client.press(KeyCode::KeyA, Key::Character(letter.into()));
     }
-    client.click("Set name");
-    let sent = client.sent();
-    assert!(matches!(&sent[..], [ClientMessage::Hello { name, .. }] if name == "Ann"));
+    let address = client.place_of("AddressInput");
+    client.click_at(address);
+    for letter in ["m", "y", "-", "p", "c"] {
+        client.press(KeyCode::KeyA, Key::Character(letter.into()));
+    }
+    client.click("Connect");
+    let login = Login {
+        address: "my-pc:8080".to_owned(),
+        name: "Ann".to_owned(),
+    };
+    assert_eq!(client.logins(), [login]);
     client.sign_in();
     client.click("3");
     client.click("Join game");

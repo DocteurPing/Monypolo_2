@@ -4,6 +4,8 @@
 use crate::communication::MessageSender;
 use crate::descriptions::describe_rejection;
 use crate::descriptions::tests::REJECTIONS;
+use crate::saved::tests::{saved, TestFolder};
+use crate::saved::{SaveFile, Saved};
 use crate::test_client::Client;
 use bevy::input::keyboard::Key;
 use bevy::prelude::*;
@@ -18,6 +20,7 @@ use std::time::{Duration, Instant};
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 const MOST_GAMES: usize = 20;
@@ -63,8 +66,15 @@ pub(crate) fn settle(clients: &mut [Client]) {
 
 /// Clients in the menu, with names.
 pub(crate) fn players(address: SocketAddr, count: usize) -> Vec<Client> {
-    let mut clients: Vec<_> = (0..count)
-        .map(|_| Client::connected_to(address.to_string()))
+    let files = (0..count).map(|_| SaveFile::open(None));
+    players_with(address, files.collect())
+}
+
+/// Like [`players`], but each of them has a file to remember things in.
+fn players_with(address: SocketAddr, files: Vec<SaveFile>) -> Vec<Client> {
+    let mut clients: Vec<_> = files
+        .into_iter()
+        .map(|file| Client::remembering(file, Some(address.to_string())))
         .collect();
     for (seat, client) in clients.iter_mut().enumerate() {
         let digit = Key::Character(seat.to_string().into());
@@ -80,7 +90,12 @@ pub(crate) fn players(address: SocketAddr, count: usize) -> Vec<Client> {
 
 /// Clients in the same game.
 pub(crate) fn start_game(address: SocketAddr, count: usize) -> Vec<Client> {
-    let mut clients = players(address, count);
+    start_game_of(players(address, count))
+}
+
+/// Lets clients in the menu play with each other.
+fn start_game_of(mut clients: Vec<Client>) -> Vec<Client> {
+    let count = clients.len();
     for client in &mut clients {
         client.click(&count.to_string());
         client.click("Join game");
@@ -365,4 +380,114 @@ async fn a_lost_connection_comes_back_in_the_middle_of_a_game() {
         settle(&mut clients);
         assert_eq!(clients[1].state().id, id, "it is still the same player");
     }
+}
+
+/// Opens the file that this address was saved in, once it is free. The network
+/// of a client that was closed takes a moment to end.
+fn reopen(folder: &TestFolder, address: SocketAddr) -> SaveFile {
+    let start = Instant::now();
+    loop {
+        let file = folder.open();
+        if file.saved().address == address.to_string() {
+            return file;
+        }
+        assert!(start.elapsed() < PATIENCE, "the file never got free");
+        drop(file); // That was another one.
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn players_get_back_into_their_game_after_a_restart() {
+    let address = start_server().await;
+    // Both play on the same computer, so they share the folder.
+    let folder = TestFolder::new();
+    let files = vec![folder.open(), folder.open()];
+    let mut clients = start_game_of(players_with(address, files));
+    play(&mut clients, &mut Random(3), 30);
+    let ids = [0, 1].map(|index| clients[index].state().id);
+    let names = [0, 1].map(|index| clients[index].state().local_name.clone());
+
+    for closed in [1, 0, 1] {
+        let id = ids[closed];
+        clients.remove(closed);
+        wait_until(&mut clients, "the other one notices", |clients| {
+            let game = game(&clients[0]).unwrap();
+            !game.player(id).unwrap().is_connected
+        });
+        let file = reopen(&folder, address);
+        clients.insert(closed, Client::remembering(file, None));
+        wait_until(&mut clients, "the game is back", |clients| {
+            clients[closed].state().game.is_some()
+        });
+        settle(&mut clients);
+        for index in [0, 1] {
+            let state = clients[index].state();
+            assert_eq!(state.id, ids[index], "they are still the same");
+            assert_eq!(state.local_name, names[index]);
+            let game = game(&clients[index]).unwrap();
+            assert!(game.players.iter().all(|player| player.is_connected));
+        }
+        // They can really play again.
+        play(&mut clients, &mut Random(closed as u64 + 5), 30);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_game_that_is_gone_after_a_restart_leads_to_the_menu() {
+    let address = start_server().await;
+    let folder = TestFolder::new();
+    let mut file = folder.open();
+    let token = Some(Uuid::new_v4()); // The server has never heard of it.
+    file.update(|s| *s = saved(&address.to_string(), "Ann", token));
+    let mut clients = vec![Client::remembering(file, None)];
+    wait_until(&mut clients, "the player is welcome", |clients| {
+        clients[0].has_button("Join game")
+    });
+    assert!(clients[0].shows("Playing as Ann"));
+    assert!(clients[0].state().game.is_none());
+
+    // The next time, there is nothing to get back to.
+    clients.clear();
+    let file = reopen(&folder, address);
+    let expected: Saved = saved(&address.to_string(), "Ann", None);
+    assert_eq!(*file.saved(), expected);
+    let mut client = Client::remembering(file, None);
+    assert!(client.has_button("Connect"));
+    client.press(KeyCode::Enter, Key::Enter);
+    let clients = std::slice::from_mut(&mut client);
+    wait_until(clients, "the player is welcome again", |clients| {
+        clients[0].shows("Playing as Ann")
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_player_moves_to_the_server_of_a_friend() {
+    let friend = start_server().await;
+    // Nothing listens where the player starts.
+    let nothing = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = nothing.local_addr().unwrap().to_string();
+    drop(nothing);
+    let mut client = Client::connected_to(address.clone());
+    client.press(KeyCode::KeyA, Key::Character("A".into()));
+    client.press(KeyCode::Enter, Key::Enter);
+    let mut clients = vec![client];
+    wait_until(&mut clients, "the player knows that", |clients| {
+        clients[0].shows("No server answers at this address")
+    });
+
+    clients[0].press(KeyCode::Tab, Key::Tab);
+    for _ in address.chars() {
+        clients[0].press(KeyCode::Backspace, Key::Backspace);
+    }
+    for letter in friend.to_string().chars() {
+        let key = Key::Character(letter.to_string().into());
+        clients[0].press(KeyCode::KeyA, key);
+    }
+    clients[0].press(KeyCode::Enter, Key::Enter);
+    wait_until(&mut clients, "the player is on the server", |clients| {
+        clients[0].shows(&format!("on {friend}"))
+    });
+    clients.extend(players(friend, 1));
+    start_game_of(clients);
 }

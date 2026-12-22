@@ -26,11 +26,16 @@ pub(crate) fn window() -> WindowPlugin {
 }
 
 /// Adds the game to an app that already has Bevy's own plugins.
-pub(crate) fn add_game(app: &mut App, receiver: NetworkReceiver, sender: MessageSender) {
+pub(crate) fn add_game(
+    app: &mut App,
+    state: GamesState,
+    receiver: NetworkReceiver,
+    sender: MessageSender,
+) {
     app.add_plugins(fonts::font_plugin)
         .add_plugins(display::display_plugin)
         .init_state::<GameStateEnum>()
-        .insert_resource(GamesState::default())
+        .insert_resource(state)
         .insert_resource(receiver)
         .insert_resource(sender)
         .insert_resource(ToastCount(0))

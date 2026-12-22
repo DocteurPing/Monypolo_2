@@ -15,6 +15,7 @@ bevy-inspector-egui = "0.37.0"
 bevy_simple_text_input = "0.15.0"
 log = "0.4.27"
 ttf-parser = "0.25.1"
+dirs = "7.0.0"
 
 [dev-dependencies]
 server = { path = "../server" }

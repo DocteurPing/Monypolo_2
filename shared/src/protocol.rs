@@ -9,6 +9,7 @@
 
 use crate::board::Tile;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::net::Ipv6Addr;
 use std::ops::RangeInclusive;
 use uuid::Uuid;
 
@@ -31,9 +32,48 @@ pub const MIN_RAISE: u32 = 10;
 /// How many trades a player can offer during one turn.
 pub const TRADES_PER_TURN: u8 = 3;
 
+/// Where the server is, unless a player or `MONYPOLO_ADDRESS` says otherwise.
+pub const DEFAULT_ADDRESS: &str = "127.0.0.1:8080";
+
+/// The port of addresses that are written without one.
+const DEFAULT_PORT: u16 = 8080;
+
 /// The server's address, for both sides: `MONYPOLO_ADDRESS`, or a local default.
 pub fn server_address() -> String {
-    std::env::var("MONYPOLO_ADDRESS").unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
+    address_from_environment().unwrap_or_else(|| DEFAULT_ADDRESS.to_owned())
+}
+
+/// The address in `MONYPOLO_ADDRESS`, if there is one.
+pub fn address_from_environment() -> Option<String> {
+    let address = std::env::var("MONYPOLO_ADDRESS").ok()?;
+    // One that can't be right is kept, so that whoever set it sees it again.
+    let address = clean_address(&address).unwrap_or(address);
+    (!address.trim().is_empty()).then_some(address)
+}
+
+/// The address with a port, or `None` if it can't be one. People may leave out
+/// the port, and give a name instead of numbers.
+pub fn clean_address(address: &str) -> Option<String> {
+    let address = address.trim();
+    if address.parse::<Ipv6Addr>().is_ok() {
+        return Some(format!("[{address}]:{DEFAULT_PORT}"));
+    }
+    let (host, port) = match address.rsplit_once(':') {
+        // The colons inside of brackets belong to the host.
+        Some((host, port)) if !port.ends_with(']') => (host, port.parse().ok()?),
+        _ => (address, DEFAULT_PORT),
+    };
+    let ipv6 = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    let is_host = match ipv6 {
+        Some(host) => host.parse::<Ipv6Addr>().is_ok(),
+        None => {
+            !host.is_empty()
+                && host
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || "-._".contains(c))
+        }
+    };
+    is_host.then(|| format!("{host}:{port}"))
 }
 
 /// The name without surrounding spaces, or `None` if it can't be used.
@@ -629,6 +669,38 @@ mod tests {
         // As long as allowed when counted in bytes, but not in letters.
         for code in ["", "K7QM", "K7QMXX", "K7 QMX", "éé7"] {
             assert_eq!(clean_code(code), None, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn addresses_can_leave_out_the_port() {
+        for (typed, address) in [
+            ("192.168.1.20", "192.168.1.20:8080"),
+            (" 192.168.1.20:9000 ", "192.168.1.20:9000"),
+            ("my-pc.local", "my-pc.local:8080"),
+            ("localhost:81", "localhost:81"),
+            ("::1", "[::1]:8080"),
+            ("[::1]", "[::1]:8080"),
+            ("[fe80::1]:9000", "[fe80::1]:9000"),
+        ] {
+            let clean = clean_address(typed);
+            assert_eq!(clean.as_deref(), Some(address), "{typed:?}");
+            assert_eq!(clean_address(address), clean, "{address:?}");
+        }
+        for typed in [
+            "",
+            " ",
+            ":8080",
+            "192.168.1.20:",
+            "192.168.1.20:port",
+            "192.168.1.20:70000",
+            "192.168.1.20 8080",
+            "http://192.168.1.20",
+            "1:2:3",
+            "[::1",
+            "[hello]:80",
+        ] {
+            assert_eq!(clean_address(typed), None, "{typed:?}");
         }
     }
 

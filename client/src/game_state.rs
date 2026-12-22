@@ -1,4 +1,4 @@
-use crate::communication::NetworkEvent;
+use crate::communication::{Login, NetworkEvent};
 use crate::descriptions::{describe_event, describe_rejection};
 use crate::screens::board::{
     spawn_board_root, spawn_owner_marker, spawn_tiles, spawn_token, token_spots, OwnerMark,
@@ -52,7 +52,17 @@ pub(crate) struct GamesState {
     /// Nil until the server has welcomed this client.
     pub(crate) id: Uuid,
     pub(crate) local_name: String,
+    /// The address of the server that the player chose.
+    pub(crate) server: String,
+    /// This server has neither welcomed the player nor failed to answer yet.
+    pub(crate) is_connecting: bool,
     pub(crate) is_offline: bool,
+    /// Why the player can't use the address that they typed, or can't play on
+    /// that server.
+    pub(crate) login_problem: Option<String>,
+    /// The player is in the menu to change their name or the server. Until they
+    /// have done so, they stay on the one that they are on.
+    pub(crate) is_changing_login: bool,
     /// How many players are waiting, and how many are needed.
     pub(crate) queue: Option<(usize, usize)>,
     /// The private game that this player waits in.
@@ -103,6 +113,16 @@ struct GameEntities {
 }
 
 impl GamesState {
+    /// What the game starts with.
+    pub(crate) fn before_login(login: Login, is_connecting: bool) -> Self {
+        GamesState {
+            local_name: login.name,
+            server: login.address,
+            is_connecting,
+            ..default()
+        }
+    }
+
     pub(crate) fn me(&self) -> Option<&PlayerSnapshot> {
         self.game.as_ref()?.player(self.id)
     }
@@ -216,16 +236,28 @@ pub(crate) fn handle_network_event(event: NetworkEvent, state: &mut GamesState, 
                 ui.toast("Connected to the server", ToastKind::Success);
             }
             state.is_offline = false;
+            state.is_connecting = false;
         }
         NetworkEvent::Disconnected => {
-            if !state.is_offline {
+            // The menu says it itself if there never was a connection.
+            if !state.is_offline && !state.is_connecting {
                 ui.toast(
                     "No connection to the server, retrying...",
                     ToastKind::Danger,
                 );
             }
             state.is_offline = true;
+            state.is_connecting = false;
             state.is_waiting = false;
+        }
+        NetworkEvent::Refused(reason) => {
+            log::warn!("The server refused the player: {reason:?}");
+            back_to_menu(state, ui);
+            // There, they can try again with another name or server.
+            state.id = Uuid::nil();
+            state.is_offline = false;
+            state.is_connecting = false;
+            state.login_problem = Some(describe_rejection(reason));
         }
         NetworkEvent::Received(message) => handle_message(*message, state, ui),
     }
@@ -255,6 +287,10 @@ fn handle_message(message: ServerMessage, state: &mut GamesState, ui: &mut GameU
         ServerMessage::WaitingStopped | ServerMessage::GameLeft => back_to_menu(state, ui),
         ServerMessage::GameJoined { state: game } => {
             clear_game(state, ui);
+            if let Some(me) = game.player(state.id) {
+                // A player who comes back still has the name from before.
+                state.local_name.clone_from(&me.name);
+            }
             ui.go_to(GameStateEnum::Game);
             spawn_game(&game, &mut state.entities, ui);
             show_game(game, state, ui);
@@ -326,7 +362,10 @@ fn clear_game(state: &mut GamesState, ui: &mut GameUi) {
     *state = GamesState {
         id: state.id,
         local_name: std::mem::take(&mut state.local_name),
+        server: std::mem::take(&mut state.server),
+        is_connecting: state.is_connecting,
         is_offline: state.is_offline,
+        is_changing_login: state.is_changing_login,
         ..default()
     };
 }

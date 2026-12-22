@@ -39,34 +39,40 @@ On Linux, the game needs ALSA, udev and a graphics driver that supports Vulkan.
 Most desktop systems have them already.
 
 ### Play over a network
-Both programs use `127.0.0.1:8080`, which only works on a single computer. Set
-`MONYPOLO_ADDRESS` to use another address. Run these commands in the unpacked
-folder.
-
-Whoever runs the server has to accept connections from other computers:
+One of you runs the server, which has to accept connections from other computers.
+Without `MONYPOLO_ADDRESS`, it only accepts those from its own. Run this in the
+unpacked folder:
 ```bash
 # macOS and Linux
-MONYPOLO_ADDRESS=0.0.0.0:8080 ./server
+MONYPOLO_ADDRESS=0.0.0.0 ./server
 ```
 ```powershell
 # Windows (PowerShell)
-$env:MONYPOLO_ADDRESS = "0.0.0.0:8080"; .\server.exe
+$env:MONYPOLO_ADDRESS = "0.0.0.0"; .\server.exe
 ```
 
-Everyone then starts the game with the address of that computer, for example
-`192.168.1.20`:
-```bash
-# macOS and Linux
-MONYPOLO_ADDRESS=192.168.1.20:8080 ./client
-```
-```powershell
-# Windows (PowerShell)
-$env:MONYPOLO_ADDRESS = "192.168.1.20:8080"; .\client.exe
-```
+Everyone else just starts the game, and enters the address of that computer in
+the menu, for example `192.168.1.20`. Whoever runs the server can leave the
+address empty. To play somewhere else later, click "Change" in the menu.
 
-The firewall of the server's computer has to allow port 8080. To play over the
-internet, its router has to forward that port too. Use the same release
-everywhere: different versions may not understand each other.
+The port is 8080, unless there is another one behind the address, as in
+`192.168.1.20:9000`. The server takes one in the same way. The firewall of its
+computer has to allow that port. To play over the internet, its router has to
+forward the port too. Use the same release everywhere: different versions may not
+understand each other.
+
+The game remembers your name and the address. If you close it in the middle of a
+game, or it crashes, start it again within a minute, and you are back in your
+seat. What it needs for this is in a folder that you can delete at any time:
+
+| System  | Folder                                   |
+|---------|------------------------------------------|
+| Windows | `%APPDATA%\Monypolo`                     |
+| macOS   | `~/Library/Application Support/Monypolo` |
+| Linux   | `~/.config/Monypolo`                     |
+
+`MONYPOLO_ADDRESS` works for the game as well: it then starts with that address
+instead of the last one.
 
 ### Build it yourself
 With [Rust](https://rustup.rs) installed:
@@ -87,7 +93,8 @@ These are development builds, in which Escape opens an inspector that shows
 everything in the game. Add `--release` for the version that players get.
 
 ## How to play
-Enter a name. Then there are two ways to play:
+Enter a name and the address of the server, and click "Connect". Then there are
+two ways to play:
 - With anyone: choose how many players you want (2 to 6), and click "Join game".
   The game starts as soon as enough players have joined with the same choice.
 - With friends: one of you clicks "Create private game" and tells the others the

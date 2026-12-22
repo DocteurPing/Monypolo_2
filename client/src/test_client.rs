@@ -2,8 +2,9 @@
 //! in, entities and messages to the server come out.
 
 use crate::app::{add_game, window};
-use crate::communication::{start_network, MessageSender, NetworkEvent, NetworkReceiver};
+use crate::communication::{channels, start_network, Login, NetworkEnd, NetworkEvent};
 use crate::game_state::GamesState;
+use crate::saved::SaveFile;
 use crate::screens::GameStateEnum;
 use crate::ui::tile_card::tile_click_system;
 use bevy::app::{PluginsState, TerminalCtrlCHandlerPlugin};
@@ -28,7 +29,9 @@ use bevy::ui::UiGlobalTransform;
 use bevy::window::{WindowRef, WindowResized, WindowResolution};
 use bevy::winit::WinitPlugin;
 use shared::maps::map1::MAP1;
-use shared::protocol::{ClientMessage, GameSnapshot, Phase, PlayerSnapshot, ServerMessage};
+use shared::protocol::{
+    ClientMessage, GameSnapshot, Phase, PlayerSnapshot, ServerMessage, DEFAULT_ADDRESS,
+};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -39,8 +42,10 @@ const FRAME: Duration = Duration::from_millis(50);
 
 pub(crate) struct Client {
     pub(crate) app: App,
+    /// To play the server that the player chose last.
     server: async_channel::Sender<NetworkEvent>,
-    sent: async_channel::Receiver<ClientMessage>,
+    network: NetworkEnd,
+    logins: Vec<Login>,
     pub(crate) me: Uuid,
     pub(crate) other: Uuid,
 }
@@ -54,7 +59,13 @@ impl Client {
     /// Like [`Client::nameless`], but with a connection to a real server. It has
     /// to be given the time to answer.
     pub(crate) fn connected_to(address: String) -> Self {
-        Client::start(Client::app(), Some(address))
+        Client::remembering(SaveFile::open(None), Some(address))
+    }
+
+    /// Like [`Client::connected_to`], with what is in this file from the last
+    /// time. That may already lead back into a game.
+    pub(crate) fn remembering(file: SaveFile, address: Option<String>) -> Self {
+        Client::start(Client::app(), Some((file, address)))
     }
 
     /// The least that the game needs to run.
@@ -93,7 +104,8 @@ impl Client {
 
     /// Like [`Client::with_pictures`], with a connection to a real server.
     pub(crate) fn with_pictures_connected_to(address: String) -> Self {
-        Client::with_graphics(WgpuSettings::default(), Some(address))
+        let network = (SaveFile::open(None), Some(address));
+        Client::with_graphics(WgpuSettings::default(), Some(network))
     }
 
     /// What the player sees now.
@@ -130,7 +142,7 @@ impl Client {
         panic!("the picture was never taken");
     }
 
-    fn with_graphics(settings: WgpuSettings, network: Option<String>) -> Self {
+    fn with_graphics(settings: WgpuSettings, network: Option<(SaveFile, Option<String>)>) -> Self {
         let mut window_plugin = window();
         let window = window_plugin.primary_window.as_mut().unwrap();
         window.resolution = WindowResolution::new(WIDTH, HEIGHT);
@@ -157,16 +169,25 @@ impl Client {
     }
 
     /// Without a network, the test plays the server.
-    fn start(mut app: App, network: Option<String>) -> Self {
-        let (server, receiver) = async_channel::unbounded();
-        let (sender, sent) = async_channel::unbounded();
+    fn start(mut app: App, network: Option<(SaveFile, Option<String>)>) -> Self {
         app.insert_resource(TimeUpdateStrategy::ManualDuration(FRAME));
+        let (mut receiver, sender, network_end) = channels();
+        let login = Login {
+            address: DEFAULT_ADDRESS.to_owned(),
+            name: String::new(),
+        };
+        // So that there is a server to play right from the start.
+        sender.connect(&mut receiver, login.clone());
+        let server = network_end.visits.try_recv().unwrap().to_game;
         match network {
-            Some(address) => {
-                let (receiver, sender) = start_network(address);
-                add_game(&mut app, receiver, sender);
+            Some((file, address)) => {
+                let (state, receiver, sender) = start_network(file, address);
+                add_game(&mut app, state, receiver, sender);
             }
-            None => add_game(&mut app, NetworkReceiver(receiver), MessageSender(sender)),
+            None => {
+                let state = GamesState::before_login(login, false);
+                add_game(&mut app, state, receiver, sender);
+            }
         }
         while app.plugins_state() == PluginsState::Adding {
             tick_global_task_pools_on_main_thread(); // Until there are graphics.
@@ -177,7 +198,8 @@ impl Client {
         Client {
             app,
             server,
-            sent,
+            network: network_end,
+            logins: vec![],
             me: Uuid::new_v4(),
             other: Uuid::new_v4(),
         }
@@ -215,7 +237,18 @@ impl Client {
         self.frames((seconds / FRAME.as_secs_f32()).ceil() as usize);
     }
 
+    /// The servers that the player went to since the last time, and as who. The
+    /// test plays the last one from then on.
+    pub(crate) fn logins(&mut self) -> Vec<Login> {
+        while let Ok(visit) = self.network.visits.try_recv() {
+            self.server = visit.to_game;
+            self.logins.push(visit.login);
+        }
+        std::mem::take(&mut self.logins)
+    }
+
     pub(crate) fn network(&mut self, event: NetworkEvent) {
+        self.logins = self.logins();
         self.server.try_send(event).unwrap();
         self.frames(2); // Screen changes apply on the next frame.
     }
@@ -271,7 +304,7 @@ impl Client {
 
     /// The messages to the server since the last time.
     pub(crate) fn sent(&self) -> Vec<ClientMessage> {
-        std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
+        std::iter::from_fn(|| self.network.messages.try_recv().ok()).collect()
     }
 
     /// Presses a key for one frame. `text` is what it types.
@@ -365,6 +398,14 @@ impl Client {
         let mut cameras = world.query::<(&Camera, &GlobalTransform)>();
         let (camera, view) = cameras.single(world).unwrap();
         camera.world_to_viewport(view, center).unwrap()
+    }
+
+    /// Where the middle of the node with this name is in the window.
+    pub(crate) fn place_of(&mut self, name: &str) -> Vec2 {
+        let world = self.app.world_mut();
+        let mut nodes = world.query::<(&Name, &UiGlobalTransform)>();
+        let node = nodes.iter(world).find(|(n, _)| n.as_str() == name);
+        node.expect("there is no such node").1.translation
     }
 
     /// Moves the mouse to this point in the window.

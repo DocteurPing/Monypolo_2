@@ -111,6 +111,10 @@ two ways to play:
 | T     | Trade, or cancel a trade                                |
 | Enter | Offer the trade                                         |
 | Y     | Accept a trade                                          |
+| V     | Turn the sound off or on                                |
+
+You can also turn the sound off with the button in the top right corner. In the
+menu, where the keys type into the fields, that is the only way.
 
 Point at a tile to see its price, rent and owner. During your turn, click one of
 your tiles to build, sell houses, mortgage it or pay the mortgage back. While you
@@ -142,6 +146,13 @@ Another test needs a graphics driver. It draws every screen, checks that
 everything can be seen, and saves the pictures in `target/pictures`:
 ```bash
 cargo test -p client pictures -- --ignored
+```
+
+The sounds are made by the program itself: `client/src/ui/sounds.rs` says which
+notes and noises they consist of. Listen to all of them, or only to some:
+```bash
+cargo test -p client listen -- --ignored --nocapture
+SOUNDS=myturn,tradeoffer cargo test -p client listen -- --ignored --nocapture
 ```
 
 For every pull request, the tests run on Linux, Windows and macOS, and

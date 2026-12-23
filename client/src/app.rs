@@ -5,7 +5,7 @@ use crate::display;
 use crate::game_state::GamesState;
 use crate::screens::{self, add_camera, GameStateEnum};
 use crate::ui::toast::ToastCount;
-use crate::ui::{buttons, fonts, live, theme};
+use crate::ui::{buttons, fonts, live, sounds, theme};
 use bevy::prelude::*;
 use bevy::window::WindowResizeConstraints;
 
@@ -43,6 +43,7 @@ pub(crate) fn add_game(
         .add_systems(Startup, add_camera)
         .add_systems(Update, buttons::button_color_system)
         .add_plugins(live::live_plugin)
+        .add_plugins(sounds::sound_plugin)
         .add_plugins(screens::menu::menu_plugin)
         .add_plugins(screens::board::game_plugin);
 }

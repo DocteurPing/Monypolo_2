@@ -2,10 +2,10 @@ use crate::communication::{receive_messages, Login, MessageSender, NetworkReceiv
 use crate::game_state::GamesState;
 use crate::screens::GameStateEnum;
 use crate::tools::despawn_screen;
-use crate::ui::buttons::{spawn_button, ButtonKind};
+use crate::ui::buttons::{action_button_system, spawn_button, ButtonKind};
 use crate::ui::live::{LiveText, LiveTextColor, ShownWhen};
 use crate::ui::toast::{spawn_toast, ToastCount, ToastKind};
-use crate::ui::{fonts, theme};
+use crate::ui::{fonts, sounds, theme};
 use bevy::{app::AppExit, prelude::*};
 use bevy_simple_text_input::{
     TextInput, TextInputCursorPos, TextInputInactive, TextInputPlaceholder, TextInputPlugin,
@@ -48,6 +48,7 @@ pub(crate) fn menu_plugin(app: &mut App) {
                     .chain()
                     .before(TextInputSystem),
                 capitalize_code,
+                action_button_system,
             )
                 .run_if(in_state(GameStateEnum::Menu)),
         );
@@ -118,6 +119,10 @@ fn menu_setup(mut commands: Commands, state: Res<GamesState>, players: Res<Playe
             OnMainMenuScreen,
         ))
         .with_children(|screen| {
+            // There is no key for it here, where keys type into the fields.
+            screen
+                .spawn(theme::corner())
+                .with_children(|corner| sounds::spawn_mute_button(corner, ""));
             screen
                 .spawn((
                     Node {

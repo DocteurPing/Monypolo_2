@@ -198,7 +198,7 @@ pub(crate) fn action_button_system(
 /// A key does the first of these that is possible.
 type KeyActions = &'static [fn(&GamesState) -> Option<Action>];
 
-const KEYS: [(KeyCode, KeyActions); 8] = [
+const KEYS: [(KeyCode, KeyActions); 9] = [
     (KeyCode::Space, &[actions::roll]),
     (KeyCode::KeyB, &[actions::buy, actions::lowest_bid]),
     (
@@ -219,6 +219,9 @@ const KEYS: [(KeyCode, KeyActions); 8] = [
         ],
     ),
     (KeyCode::Enter, &[actions::offer_trade]),
+    // Not M: French keyboards have it somewhere else, and it minimizes the
+    // window together with Command on a Mac.
+    (KeyCode::KeyV, &[actions::toggle_sound]),
 ];
 
 pub(crate) fn action_key_system(

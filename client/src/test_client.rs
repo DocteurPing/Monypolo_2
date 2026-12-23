@@ -68,6 +68,13 @@ impl Client {
         Client::start(Client::app(), Some((file, address)))
     }
 
+    /// Like [`Client::nameless`], but it can be heard. This needs speakers.
+    pub(crate) fn with_sound() -> Self {
+        let mut app = Client::app();
+        app.add_plugins(AudioPlugin::default());
+        Client::start(app, None)
+    }
+
     /// The least that the game needs to run.
     fn app() -> App {
         let mut app = App::new();

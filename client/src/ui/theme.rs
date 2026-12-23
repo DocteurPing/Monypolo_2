@@ -162,6 +162,17 @@ pub fn panel_style() -> PanelStyle {
     }
 }
 
+/// The top right corner of the screen, for buttons next to each other.
+pub fn corner() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        top: Val::Px(SPACING_MD),
+        right: Val::Px(SPACING_MD),
+        column_gap: Val::Px(SPACING_SM),
+        ..default()
+    }
+}
+
 pub fn deco_outline() -> Outline {
     Outline::new(Val::Px(1.0), Val::Px(3.0), COLOR_DECO_LINE)
 }

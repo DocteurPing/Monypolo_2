@@ -282,6 +282,7 @@ impl Client {
         let player = |id, name: &str| PlayerSnapshot {
             id,
             name: name.to_owned(),
+            is_computer: false,
             money: 1234,
             position: 0,
             jail_turns: 0,

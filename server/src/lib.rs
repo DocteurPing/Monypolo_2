@@ -3,6 +3,7 @@
 
 mod client;
 mod communication;
+mod computer;
 mod room;
 mod rules;
 mod server_state;

@@ -4,10 +4,12 @@ use crate::test_client::Client;
 use shared::protocol::{ClientMessage, Rejection, RoomPlayer, RoomSnapshot, ServerMessage};
 use uuid::Uuid;
 
+/// Those with the names of robots are computer players.
 fn receive_room(client: &mut Client, players: &[(Uuid, &str)]) {
     let players = players.iter().map(|(id, name)| RoomPlayer {
         id: *id,
         name: (*name).to_owned(),
+        is_computer: ["Bolt", "Chip"].contains(name),
     });
     let room = RoomSnapshot {
         code: "K7QMX".to_owned(),
@@ -58,6 +60,64 @@ fn guests_wait_for_the_host_and_can_take_over() {
     receive_room(&mut client, &[(me, "Me"), (Uuid::new_v4(), "Cid")]);
     assert!(!client.shows("Other"));
     assert!(client.has_button("Start game"));
+}
+
+#[test]
+fn the_host_chooses_the_computer_players() {
+    let mut client = Client::new();
+    let me = client.me;
+    let [bolt, chip] = [Uuid::new_v4(), Uuid::new_v4()];
+    receive_room(&mut client, &[(me, "Me")]);
+    assert!(!client.shows("computer"));
+    client.click("Add a computer");
+    assert_eq!(client.sent(), [ClientMessage::AddComputer]);
+
+    receive_room(&mut client, &[(me, "Me"), (bolt, "Bolt"), (chip, "Chip")]);
+    let texts = client.texts();
+    let count = |text: &str| texts.iter().filter(|shown| *shown == text).count();
+    assert_eq!((count("computer"), count("Remove")), (2, 2));
+    assert!(!client.has_button("Remove 0"), "that is a person");
+    client.click("Remove 2");
+    let player = chip;
+    assert_eq!(client.sent(), [ClientMessage::RemoveComputer { player }]);
+    // It is possible to go on right away.
+    client.click("Start game");
+    assert_eq!(client.sent(), [ClientMessage::StartRoom]);
+    assert!(!client.has_button("Add a computer") && !client.has_button("Remove 1"));
+}
+
+#[test]
+fn a_full_game_has_no_room_for_the_computer() {
+    let mut client = Client::new();
+    let (me, other) = (client.me, client.other);
+    let mut players = vec![(me, "Me"), (other, "Other"), (Uuid::new_v4(), "Bolt")];
+    players.resize_with(6, || (Uuid::new_v4(), "Friend"));
+    receive_room(&mut client, &players);
+    assert!(!client.has_button("Add a computer"));
+    assert!(client.has_button("Remove 2"));
+    // For example because a friend was faster.
+    let reason = Rejection::RoomFull;
+    client.receive(ServerMessage::Rejected { reason });
+    assert!(client.shows("This game is full (6 players)"));
+    receive_room(&mut client, &players[..5]);
+    assert!(client.has_button("Add a computer"));
+}
+
+#[test]
+fn guests_see_who_is_a_computer_but_cannot_change_it() {
+    let mut client = Client::new();
+    let (me, other) = (client.me, client.other);
+    let bolt = Uuid::new_v4();
+    // The first one is not always the host.
+    receive_room(&mut client, &[(bolt, "Bolt"), (other, "Other"), (me, "Me")]);
+    assert!(client.shows("Waiting for Other to start"));
+    for text in ["computer", "host", "you"] {
+        assert!(client.shows(text), "{text}");
+    }
+    assert!(!client.has_button("Add a computer") && !client.has_button("Remove 0"));
+    receive_room(&mut client, &[(bolt, "Bolt"), (me, "Me")]);
+    assert!(client.shows("host, you"));
+    assert!(client.has_button("Add a computer") && client.has_button("Remove 0"));
 }
 
 #[test]

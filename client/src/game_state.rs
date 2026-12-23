@@ -350,8 +350,10 @@ fn handle_message(message: ServerMessage, state: &mut GamesState, ui: &mut GameU
             state.is_waiting = false;
             let text = describe_rejection(reason);
             match reason {
-                // These are shown next to the code.
-                Rejection::NoSuchRoom | Rejection::RoomFull | Rejection::RoomStarted => {
+                // These are shown next to the code that was typed.
+                Rejection::NoSuchRoom | Rejection::RoomFull | Rejection::RoomStarted
+                    if state.room.is_none() =>
+                {
                     state.code_problem = Some(text);
                 }
                 _ => ui.toast(text, ToastKind::Warning),

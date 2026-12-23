@@ -3,7 +3,7 @@
 use crate::game_state::GamesState;
 use crate::ui::actions::{self, is_host};
 use crate::ui::board_tile::initial;
-use crate::ui::buttons::{spawn_button, ActionButton, ButtonKind};
+use crate::ui::buttons::{spawn_button, spawn_live_button, ActionButton, ButtonKind};
 use crate::ui::live::{LiveText, ShownWhen};
 use crate::ui::scoreboard::spawn_badge;
 use crate::ui::{fonts, theme};
@@ -14,6 +14,8 @@ use shared::protocol::{RoomPlayer, PLAYERS_PER_GAME};
 const CONTENT_WIDTH: f32 = 350.0;
 const ROW_HEIGHT: f32 = 26.0;
 const BUTTON_SIZE: Vec2 = Vec2::new(CONTENT_WIDTH, 52.0);
+const ADD_BUTTON_SIZE: Vec2 = Vec2::new(130.0, 30.0);
+const REMOVE_BUTTON_SIZE: Vec2 = Vec2::new(70.0, 22.0);
 
 /// Is hidden while the player isn't in a private game.
 pub(crate) fn spawn_room_panel(screen: &mut ChildSpawnerCommands) {
@@ -46,14 +48,27 @@ pub(crate) fn spawn_room_panel(screen: &mut ChildSpawnerCommands) {
                 theme::heading_font(56.0),
                 TextColor(theme::COLOR_ACCENT),
             ));
-            panel.spawn((
-                LiveText::new(|state| {
-                    let count = state.room.as_ref().map_or(0, |room| room.players.len());
-                    format!("Players ({count} of {})", PLAYERS_PER_GAME.end())
-                }),
-                theme::body_font(16.0),
-                TextColor(theme::COLOR_TEXT_SECONDARY),
-            ));
+            panel
+                .spawn(Node {
+                    width: Val::Px(CONTENT_WIDTH),
+                    height: Val::Px(ADD_BUTTON_SIZE.y),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::SpaceBetween,
+                    ..default()
+                })
+                .with_children(|header| {
+                    header.spawn((
+                        LiveText::new(|state| {
+                            let count = state.room.as_ref().map_or(0, |room| room.players.len());
+                            format!("Players ({count} of {})", PLAYERS_PER_GAME.end())
+                        }),
+                        theme::body_font(16.0),
+                        TextColor(theme::COLOR_TEXT_SECONDARY),
+                    ));
+                    let add = ActionButton::new(actions::add_computer);
+                    let kind = ButtonKind::Secondary;
+                    spawn_button(header, "Add a computer", kind, ADD_BUTTON_SIZE, add);
+                });
             // Has room for everyone, so that nothing moves when someone comes
             // or leaves.
             panel
@@ -115,8 +130,11 @@ fn spawn_player(list: &mut ChildSpawnerCommands, seat: usize) {
         spawn_badge(row, seat, letter);
         row.spawn((
             LiveText::new(move |state| {
-                // Next to the badge and "host, you".
-                let name = |player: &RoomPlayer| fonts::fit_width(&player.name, 14.0);
+                // Next to the badge and "host, you", or "computer" and the button.
+                let name = |player: &RoomPlayer| {
+                    let width = if player.is_computer { 10.0 } else { 14.0 };
+                    fonts::fit_width(&player.name, width)
+                };
                 player(state, seat).map_or_else(String::new, name)
             }),
             TextLayout::no_wrap(),
@@ -133,13 +151,26 @@ fn spawn_player(list: &mut ChildSpawnerCommands, seat: usize) {
             theme::body_font(13.0),
             TextColor(theme::COLOR_TEXT_SECONDARY),
         ));
+        spawn_live_button(
+            row,
+            &format!("Remove {seat}"),
+            LiveText::new(|_| "Remove".to_owned()),
+            ButtonKind::Secondary,
+            REMOVE_BUTTON_SIZE,
+            ActionButton::new(move |state| actions::remove_computer(state, seat)),
+        );
     });
 }
 
 fn role(state: &GamesState, seat: usize) -> &'static str {
-    let is_me = player(state, seat).is_some_and(|player| player.id == state.id);
-    // The first one is always the host.
-    match (seat == 0, is_me) {
+    let (Some(room), Some(player)) = (&state.room, player(state, seat)) else {
+        return "";
+    };
+    if player.is_computer {
+        return "computer";
+    }
+    let is_host = room.host() == Some(player);
+    match (is_host, player.id == state.id) {
         (true, true) => "host, you",
         (true, false) => "host",
         (false, true) => "you",

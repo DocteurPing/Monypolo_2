@@ -315,6 +315,45 @@ async fn friends_meet_in_a_private_game() {
     settle(&mut clients);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn one_person_can_play_against_the_computer() {
+    let address = start_server().await;
+    let mut clients = players(address, 1);
+    clients[0].click("Create private game");
+    for count in 1..=3 {
+        let shown = format!("Players ({count} of 6)");
+        wait_until(&mut clients, &shown, |clients| clients[0].shows(&shown));
+        clients[0].click("Add a computer");
+    }
+    wait_until(&mut clients, "three are there", |clients| {
+        clients[0].has_button("Remove 3")
+    });
+    clients[0].click("Remove 2");
+    wait_until(&mut clients, "one of them is gone", |clients| {
+        clients[0].shows("Players (3 of 6)")
+    });
+    clients[0].click("Start game");
+    wait_until(&mut clients, "the game starts", |clients| {
+        game(&clients[0]).is_some()
+    });
+
+    // One round, in which everybody rolls.
+    let players = game(&clients[0]).unwrap().players;
+    let mut waiting: BTreeSet<_> = players.iter().map(|player| player.id).collect();
+    let mut random = Random(3);
+    let start = Instant::now();
+    while !waiting.is_empty() {
+        assert!(start.elapsed() < 3 * PATIENCE, "{waiting:?} never rolled");
+        let before = clients[0].state().rolls;
+        do_something(&mut clients[0], &mut random);
+        clients[0].app.update();
+        if clients[0].state().rolls != before {
+            waiting.remove(&clients[0].state().last_roller.unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Passes everything on to the server, until the cable is pulled.
 struct Cable {
     address: SocketAddr,

@@ -252,7 +252,8 @@ pub(crate) fn describe_rejection(reason: Rejection) -> String {
         }
         Rejection::RoomStarted => "This game has already started",
         Rejection::NotInRoom => "You are not in a private game any more",
-        Rejection::NotHost => "Only the host can start the game",
+        Rejection::NotHost => "Only the host can do that",
+        Rejection::NoSuchComputer => "This computer player is gone already",
         Rejection::NotEnoughPlayers => {
             return format!("It takes at least {} players", PLAYERS_PER_GAME.start())
         }

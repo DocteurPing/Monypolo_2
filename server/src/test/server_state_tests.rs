@@ -51,6 +51,11 @@ impl World {
         self.state.tick(self.now);
     }
 
+    /// See [`crate::rules::Game::make_broke`].
+    pub(super) fn make_broke(&self, player: &Player) {
+        self.state.make_broke(player.client.id, self.now);
+    }
+
     /// Players who just started a game together, with nothing left to read.
     /// The one whose turn it is comes first.
     pub(super) fn start_game<const N: usize>(&self) -> [Player; N] {
@@ -104,7 +109,7 @@ impl Player {
     }
 }
 
-fn limits() -> TimeLimits {
+pub(super) fn limits() -> TimeLimits {
     TimeLimits::default()
 }
 
@@ -559,7 +564,7 @@ pub(super) fn finish_game(world: &World, [rich, poor]: &mut [Player; 2]) {
     #[cfg(debug_assertions)] // Only makes it faster. Release builds don't have it.
     world.send(rich, ClientMessage::DebugTakeAllProperties);
     for _ in 0..10_000 {
-        world.state.make_broke(poor.client.id, world.now);
+        world.make_broke(poor);
         for player in [&*rich, &*poor] {
             world.send(player, ClientMessage::Roll);
             world.send(player, ClientMessage::Decline);

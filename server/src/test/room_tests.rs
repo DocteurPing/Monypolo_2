@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 impl World {
     /// A player who just opened a private game, with nothing left to read.
-    fn host(&self, name: &str) -> (Player, String) {
+    pub(super) fn host(&self, name: &str) -> (Player, String) {
         let mut host = self.connect(name);
         self.send(&host, ClientMessage::CreateRoom);
         let code = host.room().code;
@@ -21,7 +21,7 @@ impl World {
     }
 
     /// Someone who just joined a private game.
-    fn guest(&self, name: &str, code: &str) -> Player {
+    pub(super) fn guest(&self, name: &str, code: &str) -> Player {
         let guest = self.connect(name);
         self.join(&guest, code);
         guest
@@ -30,7 +30,7 @@ impl World {
 
 impl Player {
     /// The latest state of the private game, out of the unread messages.
-    fn room(&mut self) -> RoomSnapshot {
+    pub(super) fn room(&mut self) -> RoomSnapshot {
         let mut rooms = self.read().into_iter().filter_map(|message| match message {
             ServerMessage::RoomStatus { room } => Some(room),
             _ => None,
@@ -157,6 +157,102 @@ fn only_the_host_can_start_and_not_alone() {
     assert_eq!(world.state.room_count(), 1);
 }
 
+#[test]
+fn the_host_adds_and_removes_computer_players() {
+    let world = World::new();
+    let (mut ann, code) = world.host("Ann");
+    let mut bob = world.guest("Bob", &code);
+    for _ in 0..3 {
+        world.send(&ann, ClientMessage::AddComputer);
+    }
+    let room = ann.room();
+    assert_eq!(bob.room(), room);
+    let is_computer: Vec<_> = room.players.iter().map(|p| p.is_computer).collect();
+    assert_eq!(is_computer, [false, false, true, true, true]);
+    let different: HashSet<_> = names(&room).into_iter().collect();
+    assert_eq!(different.len(), 5);
+
+    let player = room.players[3].id;
+    world.send(&ann, ClientMessage::RemoveComputer { player });
+    let mut players = room.players;
+    let removed = players.remove(3);
+    assert_eq!(ann.room().players, players);
+    assert_eq!(bob.room().players, players);
+    // The name is free again.
+    world.send(&ann, ClientMessage::AddComputer);
+    let room = ann.room();
+    assert_eq!(room.players[4].name, removed.name);
+    assert_ne!(room.players[4].id, removed.id);
+
+    world.send(&ann, ClientMessage::StartRoom);
+    let state = bob.state();
+    let shown = state.players.iter();
+    let shown: Vec<_> = shown.map(|p| (p.id, &p.name, p.is_computer)).collect();
+    let expected = room.players.iter();
+    let expected: Vec<_> = expected.map(|p| (p.id, &p.name, p.is_computer)).collect();
+    assert_eq!(shown, expected);
+    assert!(state.players.iter().all(|player| player.is_connected));
+}
+
+#[test]
+fn only_the_host_decides_about_computer_players() {
+    let world = World::new();
+    let mut nobody = world.connect("Nobody");
+    let (mut ann, code) = world.host("Ann");
+    let mut bob = world.guest("Bob", &code);
+    world.send(&ann, ClientMessage::AddComputer);
+    let computer = ann.room().players[2].id;
+    let [mut cid, _other] = world.start_game();
+    for player in [&mut nobody, &mut bob] {
+        player.read();
+    }
+    for message in [
+        ClientMessage::AddComputer,
+        ClientMessage::RemoveComputer { player: computer },
+    ] {
+        for (player, reason) in [
+            (&mut nobody, Rejection::NotInRoom),
+            (&mut cid, Rejection::NotInRoom),
+            (&mut bob, Rejection::NotHost),
+        ] {
+            world.send(player, message.clone());
+            assert_eq!(player.read(), rejected(reason), "{message:?}");
+        }
+    }
+    // People can't be removed, and nobody twice.
+    for player in [bob.client.id, ann.client.id, cid.client.id] {
+        world.send(&ann, ClientMessage::RemoveComputer { player });
+        assert_eq!(ann.read(), rejected(Rejection::NoSuchComputer));
+    }
+    let player = computer;
+    world.send(&ann, ClientMessage::RemoveComputer { player });
+    assert_eq!(names(&ann.room()), ["Ann", "Bob"]);
+    world.send(&ann, ClientMessage::RemoveComputer { player });
+    assert_eq!(ann.read(), rejected(Rejection::NoSuchComputer));
+}
+
+#[test]
+fn computer_players_take_up_seats() {
+    let world = World::new();
+    let (mut ann, code) = world.host("Ann");
+    for _ in 0..5 {
+        world.send(&ann, ClientMessage::AddComputer);
+    }
+    let room = ann.room();
+    assert_eq!(room.players.len(), 6);
+    world.send(&ann, ClientMessage::AddComputer);
+    assert_eq!(ann.read(), rejected(Rejection::RoomFull));
+    let mut late = world.connect("Late");
+    late.read();
+    world.join(&late, &code);
+    assert_eq!(late.read(), rejected(Rejection::RoomFull));
+
+    let player = room.players[1].id;
+    world.send(&ann, ClientMessage::RemoveComputer { player });
+    world.join(&late, &code);
+    assert_eq!(late.room().players.len(), 6);
+}
+
 type Leave = fn(&World, &Player);
 
 /// Both ways to stop waiting.
@@ -201,6 +297,28 @@ fn the_next_player_becomes_the_host_when_the_host_leaves() {
         assert_eq!(world.state.counts(), (0, 0));
         world.send(&bob, ClientMessage::StartRoom);
         assert_eq!(cid.state().players.len(), 3);
+    }
+}
+
+#[test]
+fn a_computer_player_never_becomes_the_host() {
+    for leave in WAYS_TO_LEAVE {
+        let world = World::new();
+        let (ann, code) = world.host("Ann");
+        world.send(&ann, ClientMessage::AddComputer);
+        let mut bob = world.guest("Bob", &code);
+        leave(&world, &ann);
+        let room = bob.room();
+        assert_eq!(room.players.len(), 2);
+        assert!(room.players[0].is_computer);
+        assert_eq!(room.host().unwrap().id, bob.client.id);
+        // The new host has the same rights.
+        world.send(&bob, ClientMessage::AddComputer);
+        assert_eq!(bob.room().players.len(), 3);
+
+        // Nobody is left to start it.
+        leave(&world, &bob);
+        assert_eq!(world.state.room_count(), 0);
     }
 }
 

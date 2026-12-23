@@ -33,11 +33,15 @@ pub(crate) enum Action {
 pub(crate) fn act(action: Action, state: &mut GamesState, sender: &MessageSender) {
     match action {
         Action::Send(message) => {
-            // Keeps impatient players from doing the same thing twice. These are
-            // the only ones that the server doesn't answer with a new state.
+            // Keeps impatient players from doing the same thing twice. For these it
+            // makes no difference, or the server doesn't answer with a new state.
             state.is_waiting |= !matches!(
                 message,
-                ClientMessage::Rematch | ClientMessage::StopWaiting | ClientMessage::LeaveGame
+                ClientMessage::Rematch
+                    | ClientMessage::StopWaiting
+                    | ClientMessage::LeaveGame
+                    | ClientMessage::AddComputer
+                    | ClientMessage::RemoveComputer { .. }
             );
             sender.send(message);
         }
@@ -82,15 +86,34 @@ pub(crate) fn is_host(state: &GamesState, room: &RoomSnapshot) -> bool {
     room.host().is_some_and(|host| host.id == state.id)
 }
 
+/// The private game, if this player can decide something about it now.
+fn hosted_room(state: &GamesState) -> Option<&RoomSnapshot> {
+    let is_ready = !state.is_waiting && !state.is_offline;
+    let room = state.room.as_ref().filter(|_| is_ready)?;
+    is_host(state, room).then_some(room)
+}
+
 /// Starts the private game with everyone who is there.
 pub(crate) fn start_room(state: &GamesState) -> Option<Action> {
-    let room = state.room.as_ref()?;
-    let is_ready = !state.is_waiting && !state.is_offline;
-    let has_enough = PLAYERS_PER_GAME.contains(&room.players.len());
+    let players = hosted_room(state)?.players.len();
     when(
-        is_ready && has_enough && is_host(state, room),
+        PLAYERS_PER_GAME.contains(&players),
         ClientMessage::StartRoom,
     )
+}
+
+/// Puts a computer player into an empty seat of the private game.
+pub(crate) fn add_computer(state: &GamesState) -> Option<Action> {
+    let players = hosted_room(state)?.players.len();
+    let has_room = players < *PLAYERS_PER_GAME.end();
+    when(has_room, ClientMessage::AddComputer)
+}
+
+/// Takes the computer player in this seat out of the private game.
+pub(crate) fn remove_computer(state: &GamesState, seat: usize) -> Option<Action> {
+    let player = hosted_room(state)?.players.get(seat)?;
+    let message = ClientMessage::RemoveComputer { player: player.id };
+    when(player.is_computer, message)
 }
 
 /// The players that this one can trade with, in the order of their seats.

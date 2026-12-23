@@ -115,6 +115,17 @@ fn owner_markers_follow_the_owner() {
 }
 
 #[test]
+fn the_scoreboard_shows_who_is_a_computer() {
+    let mut client = Client::in_game();
+    assert!(!client.shows("computer"));
+    client.update(|game| game.players[1].is_computer = true);
+    assert!(client.shows("Other") && client.shows("computer"));
+    // It stays there, whatever else happens to them.
+    client.update(|game| game.players[1].jail_turns = 2);
+    assert!(client.shows("in jail") && client.shows("computer"));
+}
+
+#[test]
 fn the_scoreboard_shows_who_is_in_jail_or_gone() {
     let mut client = Client::in_game();
     assert!(client.shows("you"));

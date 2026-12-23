@@ -59,3 +59,42 @@ pub(crate) struct Client {
     pub(crate) name: String,
     pub(crate) outbox: Outbox,
 }
+
+/// Someone who has a seat in a game.
+#[derive(Debug, Clone)]
+pub(crate) enum Participant {
+    Person(Client),
+    /// The server plays for them, see [`crate::computer`].
+    Computer {
+        id: Uuid,
+        name: String,
+    },
+}
+
+impl Participant {
+    pub(crate) fn id(&self) -> Uuid {
+        match self {
+            Participant::Person(client) => client.id,
+            Participant::Computer { id, .. } => *id,
+        }
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Participant::Person(client) => &client.name,
+            Participant::Computer { name, .. } => name,
+        }
+    }
+
+    pub(crate) fn is_computer(&self) -> bool {
+        self.client().is_none()
+    }
+
+    /// `None` for computer players.
+    pub(crate) fn client(&self) -> Option<&Client> {
+        match self {
+            Participant::Person(client) => Some(client),
+            Participant::Computer { .. } => None,
+        }
+    }
+}

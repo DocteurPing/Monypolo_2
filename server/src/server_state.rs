@@ -1,10 +1,7 @@
-use crate::client::{Client, Outbox};
+use crate::client::{Client, Outbox, Participant};
 use crate::room::{random_code, Room};
-use crate::rules::Game;
-use crate::session::{roll_dice, Session, TimeLimits};
-use shared::protocol::{
-    clean_code, ClientMessage, GameEvent, Rejection, ServerMessage, PLAYERS_PER_GAME,
-};
+use crate::session::{Session, TimeLimits};
+use shared::protocol::{clean_code, ClientMessage, Rejection, ServerMessage, PLAYERS_PER_GAME};
 use std::collections::HashMap;
 use std::mem;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -132,6 +129,10 @@ impl Lobby {
             ClientMessage::JoinQueue { players } => self.join_queue(client, players, now),
             ClientMessage::CreateRoom => self.create_room(client, now),
             ClientMessage::JoinRoom { code } => self.join_room(client, &code, now),
+            ClientMessage::AddComputer => self.room_of(player)?.add_computer(player),
+            ClientMessage::RemoveComputer { player: computer } => {
+                self.room_of(player)?.remove_computer(player, computer)
+            }
             ClientMessage::StartRoom => self.start_room(player, now),
             // The game may have started before this message arrived.
             ClientMessage::StopWaiting if self.session_of(player).is_some() => {
@@ -148,9 +149,7 @@ impl Lobby {
                 Ok(())
             }
             ClientMessage::Rematch => self.in_session(player, now, |s| s.ask_rematch(player)),
-            message => self.in_session(player, now, |session| {
-                session.play(now, |game| play(game, player, message))
-            }),
+            message => self.in_session(player, now, |s| s.act(player, message, now)),
         }
     }
 
@@ -170,9 +169,10 @@ impl Lobby {
         let queue = self.queues.entry(players).or_default();
         queue.push(client.clone());
         if queue.len() == players {
-            let clients = mem::take(queue);
+            let players = mem::take(queue).into_iter();
+            let players = players.map(Participant::Person).collect();
             self.sessions
-                .push(Session::start(clients, None, self.limits, now));
+                .push(Session::start(players, None, self.limits, now));
         } else {
             announce_queue(queue, players);
         }
@@ -214,9 +214,9 @@ impl Lobby {
         let index = self.rooms.iter().position(|room| room.has(player));
         let index = index.ok_or(Rejection::NotInRoom)?;
         self.rooms[index].check_start(player)?;
-        let (code, clients) = self.rooms.swap_remove(index).into_parts();
+        let (code, players) = self.rooms.swap_remove(index).into_parts();
         self.sessions
-            .push(Session::start(clients, Some(code), self.limits, now));
+            .push(Session::start(players, Some(code), self.limits, now));
         Ok(())
     }
 
@@ -238,6 +238,14 @@ impl Lobby {
 
     fn room_with(&self, code: &str) -> Option<usize> {
         self.rooms.iter().position(|room| room.code() == code)
+    }
+
+    /// The private game that this player is waiting in.
+    fn room_of(&mut self, player: Uuid) -> Result<&mut Room, Rejection> {
+        let mut rooms = self.rooms.iter_mut();
+        rooms
+            .find(|room| room.has(player))
+            .ok_or(Rejection::NotInRoom)
     }
 
     /// Whether a private game with this code is being played.
@@ -301,9 +309,9 @@ impl Lobby {
     /// Must run after every change to a session. The last session may move to
     /// `index`, so go backwards when settling several of them.
     fn settle(&mut self, index: usize, now: Instant) {
-        if let Some(clients) = self.sessions[index].take_rematch() {
+        if let Some(players) = self.sessions[index].take_rematch() {
             let code = self.sessions[index].code().map(str::to_owned);
-            self.sessions[index] = Session::start(clients, code, self.limits, now);
+            self.sessions[index] = Session::start(players, code, self.limits, now);
         } else if self.sessions[index].is_finished() {
             self.sessions.swap_remove(index);
         }
@@ -311,41 +319,6 @@ impl Lobby {
 
     fn session_of(&self, player: Uuid) -> Option<usize> {
         self.sessions.iter().position(|session| session.has(player))
-    }
-}
-
-/// Does what a player asks for in their game.
-fn play(
-    game: &mut Game,
-    player: Uuid,
-    message: ClientMessage,
-) -> Result<Vec<GameEvent>, Rejection> {
-    match message {
-        ClientMessage::Roll => game.roll(player, roll_dice()),
-        ClientMessage::Buy => game.buy(player),
-        ClientMessage::Decline => game.decline(player),
-        ClientMessage::PayJailFine => game.pay_jail_fine(player),
-        ClientMessage::UseJailCard => game.use_jail_card(player),
-        ClientMessage::Build { position } => game.build(player, position),
-        ClientMessage::SellHouse { position } => game.sell_house(player, position),
-        ClientMessage::Mortgage { position } => game.mortgage(player, position),
-        ClientMessage::LiftMortgage { position } => game.lift_mortgage(player, position),
-        ClientMessage::Bid { amount } => game.bid(player, amount),
-        ClientMessage::PassAuction => game.pass_auction(player),
-        ClientMessage::OfferTrade { to, give, take } => game.offer_trade(player, to, give, take),
-        ClientMessage::AnswerTrade { id, accept } => game.answer_trade(player, id, accept),
-        ClientMessage::WithdrawTrade => game.withdraw_trade(player),
-        #[cfg(debug_assertions)]
-        ClientMessage::DebugTakeAllProperties => game.debug_take_all_properties(player),
-        // These are not about the game itself.
-        ClientMessage::Hello { .. }
-        | ClientMessage::JoinQueue { .. }
-        | ClientMessage::CreateRoom
-        | ClientMessage::JoinRoom { .. }
-        | ClientMessage::StartRoom
-        | ClientMessage::StopWaiting
-        | ClientMessage::LeaveGame
-        | ClientMessage::Rematch => Err(Rejection::NotNow),
     }
 }
 
